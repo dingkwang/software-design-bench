@@ -1,0 +1,20 @@
+diff --git a/pr_agent/tools/pr_reviewer.py b/pr_agent/tools/pr_reviewer.py
+index c79773a7..2744b633 100644
+--- a/pr_agent/tools/pr_reviewer.py
++++ b/pr_agent/tools/pr_reviewer.py
+@@ -685,7 +685,14 @@ class PRReviewer:
+             value = getattr(last_commit, attribute, None)
+             if isinstance(value, str):
+                 return value
+-        return ""
++
++        # Azure DevOps and GitLab do not set last_commit_id; read the head from the PR object.
++        merge_commit = getattr(getattr(self.git_provider, "pr", None), "last_merge_commit", None)
++        head_sha = getattr(merge_commit, "commit_id", None)
++        if not isinstance(head_sha, str):
++            diff_refs = getattr(getattr(self.git_provider, "mr", None), "diff_refs", None)
++            head_sha = diff_refs.get("head_sha") if isinstance(diff_refs, dict) else None
++        return head_sha if isinstance(head_sha, str) else ""
+ 
+     def _review_run_id(self) -> str:
+         try:

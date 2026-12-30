@@ -1,0 +1,69 @@
+diff --git a/api/models.py b/api/models.py
+index 4ae8d96..b86e5bc 100644
+--- a/api/models.py
++++ b/api/models.py
+@@ -2228,6 +2228,15 @@ def _is_intentionally_background_sidebar_session(session: dict) -> bool:
+     return source == 'cron' or sid.startswith('cron_')
+ 
+ 
++def _is_project_background_session(session: dict) -> bool:
++    """Return True for non-empty background rows that are assigned to a project."""
++    return bool(
++        _is_intentionally_background_sidebar_session(session)
++        and session.get('project_id')
++        and _sidebar_message_count(session) > 0
++    )
++
++
+ def _preserve_messageful_sidebar_discoverability(
+     candidates: list[dict],
+     visible: list[dict],
+@@ -2503,7 +2512,10 @@ def all_sessions(diag=None):
+                 and not s.get('worktree_path')
+             )]
+             result = _prefer_fuller_snapshots_for_sidebar(result)
+-            visible_result = [s for s in result if not _hide_from_default_sidebar(s)]
++            visible_result = [
++                s for s in result
++                if not _hide_from_default_sidebar(s) or _is_project_background_session(s)
++            ]
+             result = _preserve_messageful_sidebar_discoverability(result, visible_result)
+             _strip_sidebar_internal_flags(result)
+             # Backfill: sessions created before Sprint 22 have no profile tag.
+@@ -2542,7 +2554,10 @@ def all_sessions(diag=None):
+         and not getattr(s, 'worktree_path', None)
+     )]
+     result = _prefer_fuller_snapshots_for_sidebar(result)
+-    visible_result = [s for s in result if not _hide_from_default_sidebar(s)]
++    visible_result = [
++        s for s in result
++        if not _hide_from_default_sidebar(s) or _is_project_background_session(s)
++    ]
+     result = _preserve_messageful_sidebar_discoverability(result, visible_result)
+     _strip_sidebar_internal_flags(result)
+     for s in result:
+diff --git a/static/sessions.js b/static/sessions.js
+index fb51405..bb75674 100644
+--- a/static/sessions.js
++++ b/static/sessions.js
+@@ -3289,10 +3289,18 @@ function renderSessionListFromCache(){
+   // Filter by active project. NO_PROJECT_FILTER sentinel asks for sessions
+   // with no project_id; otherwise filter to the matching project_id, or
+   // pass through when no filter is active.
++  // Cron/background sessions stay hidden in the default and unassigned views;
++  // they only surface when their assigned project is explicitly selected.
++  const isBackgroundSession=s=>{
++    const src=s.source_tag||s.raw_source||s.session_source||s.source;
++    return src==='cron'||String(s.session_id||'').startsWith('cron_');
++  };
+   const projectFiltered=
+     _activeProject===NO_PROJECT_FILTER
+-      ?profileFiltered.filter(s=>!s.project_id)
+-      :(_activeProject?profileFiltered.filter(s=>s.project_id===_activeProject):profileFiltered);
++      ?profileFiltered.filter(s=>!s.project_id).filter(s=>!isBackgroundSession(s))
++      :(_activeProject
++          ?profileFiltered.filter(s=>s.project_id===_activeProject)
++          :profileFiltered.filter(s=>!isBackgroundSession(s)));
+   // Filter archived unless toggle is on
+   const sessionsRaw=_showArchived?projectFiltered:projectFiltered.filter(s=>!s.archived);
+   const sessions=_attachChildSessionsToSidebarRows(_collapseSessionLineageForSidebar(sessionsRaw), sessionsRaw);

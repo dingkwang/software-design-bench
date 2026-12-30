@@ -1,0 +1,7 @@
+.github
+AGENTS.md
+images
+sqlfluffrs/AGENTS.md
+src/sqlfluff/AGENTS.md
+src/sqlfluff/dialects/AGENTS.md
+test/AGENTS.md

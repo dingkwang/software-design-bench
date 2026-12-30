@@ -1,0 +1,49 @@
+diff --git a/vllm_mlx/service/postprocessor.py b/vllm_mlx/service/postprocessor.py
+index af10500..f94b78d 100644
+--- a/vllm_mlx/service/postprocessor.py
++++ b/vllm_mlx/service/postprocessor.py
+@@ -11,6 +11,7 @@ from __future__ import annotations
+ import logging
+ from typing import TYPE_CHECKING
+ 
++from ..api.tool_calling import parse_tool_calls
+ from ..api.utils import sanitize_output, strip_special_tokens
+ from ..domain.events import StreamEvent
+ 
+@@ -540,6 +541,36 @@ class StreamingPostProcessor:
+                     )
+                 )
+                 self.tool_calls_detected = True
++            else:
++                # The configured parser knows one wire format. Fall back to the
++                # multi-format scanner, like the non-stream path.
++                try:
++                    _, recovered = parse_tool_calls(_fallback_text, self.request)
++                except Exception as e:
++                    logger.warning(f"Streaming tool-call recovery error: {e}")
++                    recovered = None
++                if recovered:
++                    tc_list = [
++                        {
++                            "index": i,
++                            "id": tc.id,
++                            "type": "function",
++                            "function": {
++                                "name": tc.function.name,
++                                "arguments": tc.function.arguments,
++                            },
++                        }
++                        for i, tc in enumerate(recovered)
++                    ]
++                    events.append(
++                        StreamEvent(
++                            type="tool_call",
++                            tool_calls=tc_list,
++                            finish_reason="tool_calls",
++                            tool_calls_detected=True,
++                        )
++                    )
++                    self.tool_calls_detected = True
+ 
+         return events
+ 

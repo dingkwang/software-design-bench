@@ -1,0 +1,133 @@
+diff --git a/copier/_vcs.py b/copier/_vcs.py
+index 418c0df..a1e1188 100644
+--- a/copier/_vcs.py
++++ b/copier/_vcs.py
+@@ -6,6 +6,7 @@ import re
+ import sys
+ from contextlib import suppress
+ from pathlib import Path
++from shutil import rmtree
+ from tempfile import TemporaryDirectory, mkdtemp
+ from warnings import warn
+ 
+@@ -14,6 +15,7 @@ from packaging.version import InvalidVersion, Version
+ from plumbum import TF, ProcessExecutionError, colors, local
+ from plumbum.machines import LocalCommand
+ 
++from ._tools import handle_remove_readonly
+ from ._types import OptBool, OptStrOrPath, StrOrPath
+ from .errors import DirtyLocalWarning, ShallowCloneWarning
+ 
+@@ -191,51 +193,69 @@ def clone(url: str, ref: str = "HEAD") -> str:
+     git = get_git()
+     git_version = get_git_version()
+     location = mkdtemp(prefix=f"{__name__}.clone.")
+-    _clone = git["clone", "--no-checkout", url, location]
+-    # Faster clones if possible
+-    if git_version >= Version("2.27"):
+-        if url_match := re.match("(file://)?(.*)", url):
+-            file_url = url_match.groups()[-1]
+-        else:
+-            file_url = url
+-        if is_git_shallow_repo(file_url):
+-            warn(
+-                f"The repository '{url}' is a shallow clone, this might lead to unexpected "
+-                "failure or unusually high resource consumption.",
+-                ShallowCloneWarning,
+-            )
+-        else:
+-            _clone = _clone["--filter=blob:none"]
+-    _clone()
+-    # Include dirty changes if checking out a local HEAD
+-    url_abspath = Path(url).absolute()
+-    if ref == "HEAD" and url_abspath.is_dir():
+-        is_dirty = False
+-        with local.cwd(url):
+-            is_dirty = bool(git("status", "--porcelain").strip())
+-        if is_dirty:
+-            with local.cwd(location):
+-                git("--git-dir=.git", f"--work-tree={url_abspath}", "add", "-A")
+-                git(
+-                    "--git-dir=.git",
+-                    f"--work-tree={url_abspath}",
+-                    "commit",
+-                    "-m",
+-                    "Copier automated commit for draft changes",
+-                    "--no-verify",
+-                    "--no-gpg-sign",
+-                )
++    try:
++        _clone = git["clone", "--no-checkout", url, location]
++        # Faster clones if possible
++        if git_version >= Version("2.27"):
++            if url_match := re.match("(file://)?(.*)", url):
++                file_url = url_match.groups()[-1]
++            else:
++                file_url = url
++            if is_git_shallow_repo(file_url):
+                 warn(
+-                    "Dirty template changes included automatically.",
+-                    DirtyLocalWarning,
++                    f"The repository '{url}' is a shallow clone, this might lead to "
++                    "unexpected failure or unusually high resource consumption.",
++                    ShallowCloneWarning,
+                 )
+-
+-    with local.cwd(location):
+-        ## The `git checkout -f <ref>` command doesn't works when repo is local, dirty
+-        ## and core.fsmonitor is enabled
+-        ## ref: https://github.com/copier-org/copier/issues/1887
+-        git("-c", "core.fsmonitor=false", "checkout", "-f", ref)
+-        git("submodule", "update", "--checkout", "--init", "--recursive", "--force")
++            else:
++                _clone = _clone["--filter=blob:none"]
++        _clone()
++        # Include dirty changes if checking out a local HEAD
++        url_abspath = Path(url).absolute()
++        if ref == "HEAD" and url_abspath.is_dir():
++            is_dirty = False
++            with local.cwd(url):
++                is_dirty = bool(git("status", "--porcelain").strip())
++            if is_dirty:
++                with local.cwd(location):
++                    git("--git-dir=.git", f"--work-tree={url_abspath}", "add", "-A")
++                    git(
++                        "--git-dir=.git",
++                        f"--work-tree={url_abspath}",
++                        "commit",
++                        "-m",
++                        "Copier automated commit for draft changes",
++                        "--no-verify",
++                        "--no-gpg-sign",
++                    )
++                    warn(
++                        "Dirty template changes included automatically.",
++                        DirtyLocalWarning,
++                    )
++
++        with local.cwd(location):
++            # The `git checkout -f <ref>` command doesn't work when the repo is
++            # local and dirty and core.fsmonitor is enabled.
++            # https://github.com/copier-org/copier/issues/1887
++            git("-c", "core.fsmonitor=false", "checkout", "-f", ref)
++            git(
++                "submodule",
++                "update",
++                "--checkout",
++                "--init",
++                "--recursive",
++                "--force",
++            )
++    except BaseException:
++        # There is no caller to take ownership of the temporary clone unless this
++        # function returns successfully. In particular, clean up interrupted and
++        # failed Git operations, including KeyboardInterrupt and SystemExit.
++        with suppress(OSError):
++            if sys.version_info >= (3, 12):
++                rmtree(location, onexc=handle_remove_readonly)
++            else:
++                rmtree(location, onerror=handle_remove_readonly)
++        raise
+ 
+     return location
+ 

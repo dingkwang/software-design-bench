@@ -1,0 +1,52 @@
+diff --git a/extensions/anthropic/usage.ts b/extensions/anthropic/usage.ts
+index d2edca8299a..3fe3289c6d7 100644
+--- a/extensions/anthropic/usage.ts
++++ b/extensions/anthropic/usage.ts
+@@ -140,7 +140,7 @@ async function readPage(response: Response, timeoutMs: number): Promise<Anthropi
+     onIdleTimeout: ({ chunkTimeoutMs }) =>
+       new Error(`Anthropic usage response stalled for ${chunkTimeoutMs}ms`),
+   });
+-  const payload = objectRecord(JSON.parse(new TextDecoder().decode(buffer)));
++  const payload = objectRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer)));
+   if (!payload || !Array.isArray(payload.data)) {
+     throw new Error("Anthropic usage response is not an object with data");
+   }
+diff --git a/extensions/openai/usage.ts b/extensions/openai/usage.ts
+index 993e144a9ae..fc2838f5d2b 100644
+--- a/extensions/openai/usage.ts
++++ b/extensions/openai/usage.ts
+@@ -124,7 +124,7 @@ async function readPage(response: Response, timeoutMs: number): Promise<OpenAIUs
+     onIdleTimeout: ({ chunkTimeoutMs }) =>
+       new Error(`OpenAI usage response stalled for ${chunkTimeoutMs}ms`),
+   });
+-  const payload = objectRecord(JSON.parse(new TextDecoder().decode(buffer)));
++  const payload = objectRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer)));
+   if (!payload || !Array.isArray(payload.data)) {
+     throw new Error("OpenAI usage response is not an object with data");
+   }
+diff --git a/extensions/openrouter/usage.ts b/extensions/openrouter/usage.ts
+index 3485ae1bbb8..e4f84a26fdd 100644
+--- a/extensions/openrouter/usage.ts
++++ b/extensions/openrouter/usage.ts
+@@ -81,7 +81,7 @@ async function readJson(response: Response, timeoutMs: number): Promise<unknown>
+     onIdleTimeout: ({ chunkTimeoutMs }) =>
+       new Error(`OpenRouter usage response stalled for ${chunkTimeoutMs}ms`),
+   });
+-  return JSON.parse(new TextDecoder().decode(buffer));
++  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer));
+ }
+ 
+ async function fetchEndpoint(params: {
+diff --git a/extensions/venice/usage.ts b/extensions/venice/usage.ts
+index 462f5cccdec..9d821a128a6 100644
+--- a/extensions/venice/usage.ts
++++ b/extensions/venice/usage.ts
+@@ -38,7 +38,7 @@ async function readPayload(response: Response, timeoutMs: number): Promise<Venic
+     onIdleTimeout: ({ chunkTimeoutMs }) =>
+       new Error(`Venice usage response stalled for ${chunkTimeoutMs}ms`),
+   });
+-  const data = objectRecord(JSON.parse(new TextDecoder().decode(buffer)));
++  const data = objectRecord(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(buffer)));
+   if (!data) {
+     throw new Error("Venice usage response is not an object");
+   }

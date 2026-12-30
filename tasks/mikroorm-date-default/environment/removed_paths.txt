@@ -1,0 +1,5 @@
+.claude
+.github/copilot-instructions.md
+docs/versioned_docs/version-6.6/api-typedoc.json
+docs/versioned_docs/version-7.0/api-typedoc.json
+docs/versioned_docs/version-7.1/api-typedoc.json

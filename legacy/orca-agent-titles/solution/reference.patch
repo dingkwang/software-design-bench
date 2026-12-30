@@ -1,0 +1,209 @@
+diff --git a/src/main/index.ts b/src/main/index.ts
+index 2bc482f5d5d6d..dd28f382d9a82 100644
+--- a/src/main/index.ts
++++ b/src/main/index.ts
+@@ -111,6 +111,11 @@ import {
+ } from './synthetic-title-spinner'
+ import { shouldSendSyntheticTitleFrame } from './synthetic-title-visibility'
+ import { isCrashReportReason } from '../shared/crash-reporting'
++import {
++  SYNTHETIC_AGENT_TITLE_PROFILES,
++  type SyntheticAgentTitleProfile
++} from '../shared/synthetic-agent-title'
++import type { AgentStatusState } from '../shared/agent-status-types'
+ import { KeybindingService } from './keybindings/keybinding-service'
+ import { applyElectronProxySettings } from './network/proxy-settings'
+ 
+@@ -625,7 +630,7 @@ function openMainWindow(): BrowserWindow {
+       // spinner, unread badge, and worktree status dot for every other agent)
+       // lights up for these panes too. Braille prefix → working keyword path;
+       // "action required" → permission; bare label → idle.
+-      const profile = SYNTHETIC_TITLE_PROFILES[payload.agentType ?? '']
++      const profile = SYNTHETIC_AGENT_TITLE_PROFILES[payload.agentType ?? '']
+       if (profile) {
+         driveSyntheticTitleFromHook(paneKey, payload.state, profile)
+       }
+@@ -765,41 +770,9 @@ function shutdownWatchersOnce(): Promise<void> {
+ const SPINNER_FRAMES = ['⠋', '⠙', '⠹', '⠸', '⠼', '⠴', '⠦', '⠧', '⠇', '⠏']
+ const SPINNER_INTERVAL_MS = 80
+ 
+-// Why: per-agent labels for the synthesized titles. The detector classifies
+-// these labels via `containsAgentName` + spinner/keyword rules, so the chosen
+-// strings must round-trip through detectAgentStatusFromTitle to the right
+-// status. See agent-status.test.ts for the pinned classifications.
+-type SyntheticTitleProfile = {
+-  workingLabel: string
+-  permissionLabel: string
+-  idleLabel: string
+-}
+-const SYNTHETIC_TITLE_PROFILES: Record<string, SyntheticTitleProfile> = {
+-  cursor: {
+-    workingLabel: 'Cursor Agent',
+-    permissionLabel: 'Cursor - action required',
+-    idleLabel: 'Cursor ready'
+-  },
+-  opencode: {
+-    workingLabel: 'OpenCode',
+-    permissionLabel: 'OpenCode - action required',
+-    idleLabel: 'OpenCode ready'
+-  },
+-  droid: {
+-    workingLabel: 'Droid',
+-    permissionLabel: 'Droid - action required',
+-    idleLabel: 'Droid ready'
+-  },
+-  hermes: {
+-    workingLabel: 'Hermes',
+-    permissionLabel: 'Hermes - action required',
+-    idleLabel: 'Hermes ready'
+-  }
+-}
+-
+ const syntheticTitleSpinnerByPaneKey = new Map<
+   string,
+-  SyntheticTitleSpinnerEntry<SyntheticTitleProfile>
++  SyntheticTitleSpinnerEntry<SyntheticAgentTitleProfile>
+ >()
+ let syntheticTitleSpinnerTimer: ReturnType<typeof setInterval> | null = null
+ 
+@@ -1017,8 +990,8 @@ function resumeSyntheticTitleSpinnerTimer(): void {
+ 
+ function driveSyntheticTitleFromHook(
+   paneKey: string,
+-  state: string,
+-  profile: SyntheticTitleProfile
++  state: AgentStatusState,
++  profile: SyntheticAgentTitleProfile
+ ): void {
+   const ptyId = getPtyIdForPaneKey(paneKey)
+   if (!ptyId) {
+diff --git a/src/renderer/src/hooks/useIpcEvents.ts b/src/renderer/src/hooks/useIpcEvents.ts
+index 75e252d1cd8ca..7c737dd206c27 100644
+--- a/src/renderer/src/hooks/useIpcEvents.ts
++++ b/src/renderer/src/hooks/useIpcEvents.ts
+@@ -98,6 +98,7 @@ import {
+   syncAgentHookCompletionNotificationSettings
+ } from './agent-hook-completion-notifications'
+ import { showTerminalShortcutCaptureNotification } from '@/lib/terminal-shortcut-capture-notification'
++import { resolveAgentStatusTerminalTitle } from '@/lib/agent-status-terminal-title'
+ 
+ function getShortcutPlatform(): NodeJS.Platform {
+   if (navigator.userAgent.includes('Mac')) {
+@@ -2291,7 +2292,8 @@ export function useIpcEvents(): void {
+         // Keep the defensive store guard and completion notification path in sync.
+         return 'dropped'
+       }
+-      store.setAgentStatus(data.paneKey, statusPayload, title, {
++      const terminalTitle = resolveAgentStatusTerminalTitle(statusPayload, title)
++      store.setAgentStatus(data.paneKey, statusPayload, terminalTitle, {
+         updatedAt: data.receivedAt,
+         stateStartedAt: data.stateStartedAt
+       })
+diff --git a/src/renderer/src/lib/agent-status-terminal-title.ts b/src/renderer/src/lib/agent-status-terminal-title.ts
+new file mode 100644
+index 0000000000000..d3162d5268491
+--- /dev/null
++++ b/src/renderer/src/lib/agent-status-terminal-title.ts
+@@ -0,0 +1,46 @@
++import { detectAgentStatusFromTitle } from '../../../shared/agent-detection'
++import type { ParsedAgentStatusPayload } from '../../../shared/agent-status-types'
++import {
++  getSyntheticAgentTerminalTitle,
++  getSyntheticAgentTitleProfile
++} from '../../../shared/synthetic-agent-title'
++
++export function resolveAgentStatusTerminalTitle(
++  payload: Pick<ParsedAgentStatusPayload, 'agentType' | 'state'>,
++  currentTitle: string | undefined
++): string | undefined {
++  const syntheticTitle = getSyntheticAgentTerminalTitle(payload.agentType, payload.state)
++  if (!syntheticTitle) {
++    return currentTitle
++  }
++  if (shouldReplaceCurrentTitle(payload, currentTitle)) {
++    return syntheticTitle
++  }
++  return currentTitle
++}
++
++function shouldReplaceCurrentTitle(
++  payload: Pick<ParsedAgentStatusPayload, 'agentType' | 'state'>,
++  currentTitle: string | undefined
++): boolean {
++  if (!currentTitle?.trim()) {
++    return true
++  }
++  const currentStatus = detectAgentStatusFromTitle(currentTitle)
++  if (currentStatus === 'working') {
++    return true
++  }
++  if (payload.state === 'done' && currentStatus === 'permission') {
++    return true
++  }
++  const profile = getSyntheticAgentTitleProfile(payload.agentType)
++  if (!profile) {
++    return false
++  }
++  // Why: cursor-agent can report the bare native title at completion; the
++  // detector treats that as a no-op, so explicit status needs the idle label.
++  if (currentTitle.trim().toLowerCase() === profile.workingLabel.toLowerCase()) {
++    return true
++  }
++  return payload.state === 'blocked' || payload.state === 'waiting'
++}
+diff --git a/src/shared/synthetic-agent-title.ts b/src/shared/synthetic-agent-title.ts
+new file mode 100644
+index 0000000000000..79bffc43a4ad8
+--- /dev/null
++++ b/src/shared/synthetic-agent-title.ts
+@@ -0,0 +1,50 @@
++import type { AgentStatusState, AgentType } from './agent-status-types'
++
++export type SyntheticAgentTitleProfile = {
++  workingLabel: string
++  permissionLabel: string
++  idleLabel: string
++}
++
++export const SYNTHETIC_AGENT_TITLE_PROFILES: Record<string, SyntheticAgentTitleProfile> = {
++  cursor: {
++    workingLabel: 'Cursor Agent',
++    permissionLabel: 'Cursor - action required',
++    idleLabel: 'Cursor ready'
++  },
++  opencode: {
++    workingLabel: 'OpenCode',
++    permissionLabel: 'OpenCode - action required',
++    idleLabel: 'OpenCode ready'
++  },
++  droid: {
++    workingLabel: 'Droid',
++    permissionLabel: 'Droid - action required',
++    idleLabel: 'Droid ready'
++  },
++  hermes: {
++    workingLabel: 'Hermes',
++    permissionLabel: 'Hermes - action required',
++    idleLabel: 'Hermes ready'
++  }
++}
++
++export function getSyntheticAgentTitleProfile(
++  agentType: AgentType | null | undefined
++): SyntheticAgentTitleProfile | null {
++  if (!agentType) {
++    return null
++  }
++  return SYNTHETIC_AGENT_TITLE_PROFILES[agentType] ?? null
++}
++
++export function getSyntheticAgentTerminalTitle(
++  agentType: AgentType | null | undefined,
++  state: AgentStatusState
++): string | null {
++  const profile = getSyntheticAgentTitleProfile(agentType)
++  if (!profile || state === 'working') {
++    return null
++  }
++  return state === 'blocked' || state === 'waiting' ? profile.permissionLabel : profile.idleLabel
++}

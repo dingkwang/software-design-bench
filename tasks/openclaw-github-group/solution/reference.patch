@@ -1,0 +1,75 @@
+diff --git a/src/agents/core-tool-facts.ts b/src/agents/core-tool-facts.ts
+index 5d5c1b70521e..5a8d5ff8fd23 100644
+--- a/src/agents/core-tool-facts.ts
++++ b/src/agents/core-tool-facts.ts
+@@ -32,6 +32,8 @@ export type CoreToolDefinition = CoreToolFacts & {
+   executionLocation?: "placement" | "gateway";
+   includeInSectionGroup?: boolean;
+   includeInOpenClawGroup?: boolean;
++  /** Extra section groups that keep saved policies' meaning after a tool moves section. */
++  alsoInGroups?: string[];
+ };
+ 
+ type CoreToolOptions = Omit<CoreToolDefinition, "id" | "sectionId">;
+@@ -110,8 +112,6 @@ export const CORE_TOOL_DEFINITIONS = [
+     ["conversations_turn"],
+     ["sessions_send", { executionLocation: "gateway" }],
+     ["sessions_spawn", { executionLocation: "gateway" }],
+-    ["github_identity_status", { profiles: ["coding"] }],
+-    ["github_publish", { profiles: ["coding"] }],
+     ["session_project"],
+     ["agents_wait", { profiles: ["coding"] }],
+     ["sessions_yield"],
+@@ -121,6 +121,11 @@ export const CORE_TOOL_DEFINITIONS = [
+     ["suggest_task", { profiles: ["coding"], runGranted: true }],
+     ["dismiss_task", { profiles: ["coding"], runGranted: true }],
+   ]),
++  ...coreTools(
++    "github",
++    { profiles: ["coding"], includeInOpenClawGroup: true, alsoInGroups: ["sessions"] },
++    [["github_identity_status"], ["github_publish"]],
++  ),
+   ...coreTools("ui", { profiles: ["coding"], includeInOpenClawGroup: true }, [
+     [
+       "browser",
+@@ -264,10 +269,12 @@ function buildCoreToolGroupMap() {
+     if (tool.includeInSectionGroup === false) {
+       continue;
+     }
+-    const groupId = `group:${tool.sectionId}`;
+-    const list = sectionToolMap.get(groupId) ?? [];
+-    list.push(tool.id);
+-    sectionToolMap.set(groupId, list);
++    for (const sectionId of [tool.sectionId, ...(tool.alsoInGroups ?? [])]) {
++      const groupId = `group:${sectionId}`;
++      const list = sectionToolMap.get(groupId) ?? [];
++      list.push(tool.id);
++      sectionToolMap.set(groupId, list);
++    }
+   }
+   const openclawTools = CORE_TOOL_DEFINITIONS.filter((tool) => tool.includeInOpenClawGroup).map(
+     (tool) => tool.id,
+diff --git a/src/agents/tool-catalog.ts b/src/agents/tool-catalog.ts
+index ed22bbd65520..c35fb54ba3fc 100644
+--- a/src/agents/tool-catalog.ts
++++ b/src/agents/tool-catalog.ts
+@@ -43,6 +43,7 @@ const CORE_TOOL_SECTION_ORDER: Array<{ id: string; label: string }> = [
+   { id: "web", label: "Web" },
+   { id: "memory", label: "Memory" },
+   { id: "sessions", label: "Sessions" },
++  { id: "github", label: "GitHub" },
+   { id: "ui", label: "UI" },
+   { id: "messaging", label: "Messaging" },
+   { id: "automation", label: "Automation" },
+diff --git a/ui/src/i18n/locales/en-settings.ts b/ui/src/i18n/locales/en-settings.ts
+index b5dca09f00b5..83ce143cb1ea 100644
+--- a/ui/src/i18n/locales/en-settings.ts
++++ b/ui/src/i18n/locales/en-settings.ts
+@@ -145,6 +145,7 @@ const enSettings = {
+         web: "Web",
+         memory: "Memory",
+         sessions: "Sessions",
++        github: "GitHub",
+         ui: "UI",
+         messaging: "Messaging",
+         automation: "Automation",

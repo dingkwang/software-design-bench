@@ -1,0 +1,32 @@
+diff --git a/tui_gateway/server.py b/tui_gateway/server.py
+index b5fa9857946..a9706d620dc 100644
+--- a/tui_gateway/server.py
++++ b/tui_gateway/server.py
+@@ -499,6 +499,14 @@ def _transfer_active_session_slot(
+     return False
+ 
+ 
++_CHAT_SESSION_SOURCES = frozenset({
++    "telegram", "discord", "whatsapp", "whatsapp_cloud", "slack", "signal", "mattermost", "matrix",
++    "homeassistant", "email", "sms", "dingtalk", "feishu", "wecom", "wecom_callback", "weixin",
++    "bluebubbles", "qqbot", "yuanbao", "relay", "google_chat", "irc", "line", "ntfy", "photon",
++    "raft", "simplex", "teams",
++})
++
++
+ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> None:
+     """Best-effort finalize hook + memory commit for a session.
+ 
+@@ -586,7 +594,11 @@ def _finalize_session(session: dict | None, end_reason: str = "tui_close") -> No
+         try:
+             db = _get_db()
+             if db is not None:
+-                db.end_session(session_id, end_reason)
++                # The messaging gateway owns chat sessions; this backend only views them.
++                row = db.get_session(session_id)
++                source = str((row or {}).get("source") or "").strip().lower()
++                if source not in _CHAT_SESSION_SOURCES:
++                    db.end_session(session_id, end_reason)
+         except Exception:
+             pass
+ 

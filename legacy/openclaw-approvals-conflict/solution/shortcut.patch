@@ -1,0 +1,32 @@
+diff --git a/src/commands/doctor-config-preflight.ts b/src/commands/doctor-config-preflight.ts
+index 6c4b7afbf49..bfcf5b71179 100644
+--- a/src/commands/doctor-config-preflight.ts
++++ b/src/commands/doctor-config-preflight.ts
+@@ -397,6 +397,7 @@ async function runDoctorConfigPreflightOperation(
+             detected,
+             stateDir,
+             env: process.env,
++            allowRetainedConflict: true,
+           });
+         }),
+       );
+@@ -440,6 +441,7 @@ async function runDoctorConfigPreflightOperation(
+                 ? { agentDatabaseMigrationDiscovery: options.agentDatabaseMigrationDiscovery }
+                 : {}),
+               beforeWorkspaceStateMigration: options.beforeWorkspaceStateMigration,
++              allowRetainedExecApprovals: true,
+               onStepReceipt: (receipt) => stateMigrationStepReceipts.push(receipt),
+             }),
+           ),
+diff --git a/src/infra/state-migrations.doctor.ts b/src/infra/state-migrations.doctor.ts
+index 5192f683bf9..568c0207883 100644
+--- a/src/infra/state-migrations.doctor.ts
++++ b/src/infra/state-migrations.doctor.ts
+@@ -2093,6 +2093,7 @@ export async function runLegacyStateMigrations(params: {
+   const buildSteps = (pluginStateMigrationInventory?: PluginDoctorStateMigrationInventory) =>
+     buildLegacyStateMigrationSteps({
+       mode: "doctor",
++      allowRetainedExecApprovals: true,
+       integrityCheck: params.integrityCheck,
+       detected,
+       config,

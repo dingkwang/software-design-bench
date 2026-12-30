@@ -1,0 +1,103 @@
+diff --git a/src/agents/accepted-session-spawn.ts b/src/agents/accepted-session-spawn.ts
+index 3f0acab24ce8..52d1cfac6e5a 100644
+--- a/src/agents/accepted-session-spawn.ts
++++ b/src/agents/accepted-session-spawn.ts
+@@ -15,6 +15,8 @@ export type AcceptedSessionSpawn = {
+   expectsCompletionMessage?: boolean;
+   /** Host-recorded: the requester collects this child itself (sessions_spawn collect=true). */
+   collector?: true;
++  /** Host-recorded on the run's receipt: its agents_wait returned this collector as done. */
++  collected?: true;
+ };
+ 
+ // Accounting follows the exact admission through provider fallback and plugin
+@@ -88,6 +90,20 @@ export function hasAcceptedSessionSpawn(
+   return Boolean(acceptedSessionSpawns?.length);
+ }
+ 
++/** Record that this run's agents_wait returned these accepted collectors as done. */
++export function markCollectedSessionSpawnsForRun(
++  instance: OperationalRunInstanceRef,
++  collectedRunIds: readonly string[],
++): void {
++  const receipts = acceptedSpawnsByRun.get(instance);
++  for (const runId of collectedRunIds) {
++    const receipt = receipts?.get(runId);
++    if (receipt && !receipt.collected) {
++      receipts?.set(runId, { ...receipt, collected: true });
++    }
++  }
++}
++
+ /** Return true when an accepted child owns the requester's terminal completion. */
+ export function hasCompletionMessageSessionSpawn(
+   acceptedSessionSpawns?: readonly AcceptedSessionSpawn[],
+@@ -99,7 +115,9 @@ export function hasCompletionMessageSessionSpawn(
+ export function hasOwedSessionSpawn(acceptedSessionSpawns?: readonly AcceptedSessionSpawn[]) {
+   return (
+     acceptedSessionSpawns?.some(
+-      (spawn) => spawn.expectsCompletionMessage === true || spawn.collector === true,
++      (spawn) =>
++        spawn.expectsCompletionMessage === true ||
++        (spawn.collector === true && spawn.collected !== true),
+     ) === true
+   );
+ }
+diff --git a/src/agents/tools/agents-wait-tool.ts b/src/agents/tools/agents-wait-tool.ts
+index 3aa416af84bd..e16ffc53d491 100644
+--- a/src/agents/tools/agents-wait-tool.ts
++++ b/src/agents/tools/agents-wait-tool.ts
+@@ -12,6 +12,7 @@ import { createAbortError } from "../../infra/abort-signal.js";
+ import { parseAgentSessionKey } from "../../routing/session-key.js";
+ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
++import { markCollectedSessionSpawnsForRun } from "../accepted-session-spawn.js";
+ import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
+ import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
+ import { subscribeSubagentRunChanges } from "../subagents/registry/subagent-registry-publication.js";
+@@ -462,22 +463,30 @@ export function createAgentsWaitTool(opts: {
+         throw new ToolInputError("agents_wait ids must be an array of run id strings.");
+       }
+       const scope = nativeCollectorOwner.getStore();
+-      return jsonResult(
+-        await collectNativeSubagentResults({
+-          ...params,
+-          currentSessionKeys: new Set(
+-            [opts.runSessionKey, opts.agentSessionKey].filter((key): key is string =>
+-              Boolean(key?.trim()),
+-            ),
++      const result = await collectNativeSubagentResults({
++        ...params,
++        currentSessionKeys: new Set(
++          [opts.runSessionKey, opts.agentSessionKey].filter((key): key is string =>
++            Boolean(key?.trim()),
+           ),
+-          currentAgentId: opts.agentId,
+-          config: opts.config,
+-          ...(scope?.identity === identity && scope.toolCallId === toolCallId
+-            ? scope.owner
+-            : undefined),
+-          signal,
+-        }),
+-      );
++        ),
++        currentAgentId: opts.agentId,
++        config: opts.config,
++        ...(scope?.identity === identity && scope.toolCallId === toolCallId
++          ? scope.owner
++          : undefined),
++        signal,
++      });
++      // Every harness executes this tool under its admitted run, so collection is
++      // recorded once on the run's spawn receipts rather than per tool-event adapter.
++      const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
++      if (run) {
++        markCollectedSessionSpawnsForRun(
++          run,
++          result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
++        );
++      }
++      return jsonResult(result);
+     },
+   });
+ }

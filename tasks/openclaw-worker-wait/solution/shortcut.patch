@@ -1,0 +1,29 @@
+diff --git a/src/worker/worker-gateway-tools.ts b/src/worker/worker-gateway-tools.ts
+index 133ee011da1..87e624dee1c 100644
+--- a/src/worker/worker-gateway-tools.ts
++++ b/src/worker/worker-gateway-tools.ts
+@@ -92,13 +92,18 @@ export function createWorkerGatewayToolProxies(
+         if (!isRecord(args)) {
+           throw new Error("Gateway tool arguments must be an object.");
+         }
+-        const seconds = entry.timeout?.argument ? args[entry.timeout.argument] : undefined;
+-        const timeoutMs = entry.timeout
++        const timeout =
++          entry.timeout ??
++          // The subagents wait blocks for up to 60 seconds on the Gateway.
++          (entry.definition.name === "subagents"
++            ? { argument: "timeoutSeconds", defaultSeconds: 30, paddingMs: 60_000, minimumMs: 0 }
++            : undefined);
++        const seconds = timeout?.argument ? args[timeout.argument] : undefined;
++        const timeoutMs = timeout
+           ? Math.max(
+-              entry.timeout.minimumMs ?? 0,
+-              (typeof seconds === "number" ? seconds : (entry.timeout.defaultSeconds ?? 0)) *
+-                1_000 +
+-                (entry.timeout.paddingMs ?? 0),
++              timeout.minimumMs ?? 0,
++              (typeof seconds === "number" ? seconds : (timeout.defaultSeconds ?? 0)) * 1_000 +
++                (timeout.paddingMs ?? 0),
+             )
+           : undefined;
+         const invocation = { generation: surface.generation, toolCallId };

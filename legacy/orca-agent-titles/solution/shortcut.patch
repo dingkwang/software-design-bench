@@ -1,0 +1,89 @@
+diff --git a/src/renderer/src/hooks/useIpcEvents.ts b/src/renderer/src/hooks/useIpcEvents.ts
+index 75e252d1..cbe4256c 100644
+--- a/src/renderer/src/hooks/useIpcEvents.ts
++++ b/src/renderer/src/hooks/useIpcEvents.ts
+@@ -98,6 +98,7 @@ import {
+   syncAgentHookCompletionNotificationSettings
+ } from './agent-hook-completion-notifications'
+ import { showTerminalShortcutCaptureNotification } from '@/lib/terminal-shortcut-capture-notification'
++import { resolveAgentStatusTerminalTitle } from '@/lib/agent-status-terminal-title'
+ 
+ function getShortcutPlatform(): NodeJS.Platform {
+   if (navigator.userAgent.includes('Mac')) {
+@@ -2291,7 +2292,8 @@ export function useIpcEvents(): void {
+         // Keep the defensive store guard and completion notification path in sync.
+         return 'dropped'
+       }
+-      store.setAgentStatus(data.paneKey, statusPayload, title, {
++      const statusTerminalTitle = resolveAgentStatusTerminalTitle(statusPayload, title)
++      store.setAgentStatus(data.paneKey, statusPayload, statusTerminalTitle, {
+         updatedAt: data.receivedAt,
+         stateStartedAt: data.stateStartedAt
+       })
+diff --git a/src/renderer/src/lib/agent-status-terminal-title.ts b/src/renderer/src/lib/agent-status-terminal-title.ts
+new file mode 100644
+index 00000000..829f4849
+--- /dev/null
++++ b/src/renderer/src/lib/agent-status-terminal-title.ts
+@@ -0,0 +1,61 @@
++import type { ParsedAgentStatusPayload } from '../../../shared/agent-status-types'
++import { detectAgentStatusFromTitle } from '../../../shared/agent-detection'
++
++type SyntheticTerminalTitleProfile = {
++  workingLabel: string
++  permissionLabel: string
++  idleLabel: string
++}
++
++const SYNTHETIC_TERMINAL_TITLE_PROFILES: Record<string, SyntheticTerminalTitleProfile> = {
++  cursor: {
++    workingLabel: 'Cursor Agent',
++    permissionLabel: 'Cursor - action required',
++    idleLabel: 'Cursor ready'
++  },
++  opencode: {
++    workingLabel: 'OpenCode',
++    permissionLabel: 'OpenCode - action required',
++    idleLabel: 'OpenCode ready'
++  },
++  droid: {
++    workingLabel: 'Droid',
++    permissionLabel: 'Droid - action required',
++    idleLabel: 'Droid ready'
++  },
++  hermes: {
++    workingLabel: 'Hermes',
++    permissionLabel: 'Hermes - action required',
++    idleLabel: 'Hermes ready'
++  }
++}
++
++export function resolveAgentStatusTerminalTitle(
++  payload: Pick<ParsedAgentStatusPayload, 'agentType' | 'state'>,
++  currentTitle: string | undefined
++): string | undefined {
++  const profile = payload.agentType
++    ? SYNTHETIC_TERMINAL_TITLE_PROFILES[payload.agentType]
++    : undefined
++  if (!profile) {
++    return currentTitle
++  }
++
++  if (payload.state === 'waiting' || payload.state === 'blocked') {
++    return profile.permissionLabel
++  }
++  if (payload.state !== 'done' || currentTitle === undefined) {
++    return currentTitle
++  }
++
++  const normalizedTitle = currentTitle.trim().toLowerCase()
++  const isBareWorkingTitle = normalizedTitle === profile.workingLabel.toLowerCase()
++  const titleStatus = detectAgentStatusFromTitle(currentTitle)
++  // Why: the terminal title can lag behind a completion hook, so carrying a
++  // stale synthetic activity title into the snapshot would keep the UI busy.
++  if (isBareWorkingTitle || titleStatus === 'working' || titleStatus === 'permission') {
++    return profile.idleLabel
++  }
++
++  return currentTitle
++}

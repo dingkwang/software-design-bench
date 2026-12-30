@@ -1,0 +1,18 @@
+diff --git a/agent/chat_completion_helpers.py b/agent/chat_completion_helpers.py
+index 48053627312..539b2f1513a 100644
+--- a/agent/chat_completion_helpers.py
++++ b/agent/chat_completion_helpers.py
+@@ -1969,6 +1969,13 @@ def build_api_kwargs(agent, api_messages: list, tools_for_api: list | None = Non
+     )
+     _is_nous = base_url_host_matches(agent._base_url_lower, "nousresearch.com")
+     _is_nvidia = base_url_host_matches(agent._base_url_lower, "integrate.api.nvidia.com")
++    if _is_nvidia:
++        # NIM rejects extra keys on tool messages.
++        api_messages = [
++            {k: v for k, v in m.items() if k not in ("name", "tool_name")}
++            if isinstance(m, dict) and m.get("role") == "tool" else m
++            for m in api_messages
++        ]
+     _is_kimi = (
+         base_url_host_matches(agent.base_url, "api.kimi.com")
+         or base_url_host_matches(agent.base_url, "moonshot.ai")

@@ -1,0 +1,139 @@
+diff --git a/vllm_mlx/tool_parsers/qwen_tool_parser.py b/vllm_mlx/tool_parsers/qwen_tool_parser.py
+index 65dca28..1c37467 100644
+--- a/vllm_mlx/tool_parsers/qwen_tool_parser.py
++++ b/vllm_mlx/tool_parsers/qwen_tool_parser.py
+@@ -43,6 +43,17 @@ class QwenToolParser(ToolParser):
+     # Pattern for bracket-style: [Calling tool: func_name({...})]
+     BRACKET_PATTERN = re.compile(r"\[Calling tool:\s*(\w+)\((\{.*?\})\)\]", re.DOTALL)
+ 
++    # Streaming variants must not consume a later block while trying to finish
++    # a malformed earlier one.  The complete-response patterns are retained
++    # above for backwards-compatible non-streaming extraction.
++    STREAM_XML_PATTERN = re.compile(
++        r"<tool_call>\s*(\{(?:(?!<tool_call>).)*?\})\s*</tool_call>", re.DOTALL
++    )
++    STREAM_BRACKET_PATTERN = re.compile(
++        r"\[Calling tool:\s*(\w+)\((\{(?:(?!\[Calling tool:).)*?\})\)\]",
++        re.DOTALL,
++    )
++
+     def extract_tool_calls(
+         self, model_output: str, request: dict[str, Any] | None = None
+     ) -> ExtractedToolCallInformation:
+@@ -112,6 +123,56 @@ class QwenToolParser(ToolParser):
+                 tools_called=False, tool_calls=[], content=model_output
+             )
+ 
++    def _completed_tool_calls(self, text: str) -> list[tuple[int, int, str, str]]:
++        """Return valid, completed calls as ``(start, end, name, arguments)``.
++
++        Calls are parsed independently so that a malformed block does not affect
++        the position or index of a later valid block.  Sorting the two supported
++        syntaxes by their position also preserves model-output order.
++        """
++        completed: list[tuple[int, int, str, str]] = []
++
++        for match in self.STREAM_XML_PATTERN.finditer(text):
++            try:
++                data = json.loads(match.group(1))
++            except json.JSONDecodeError:
++                continue
++
++            name = data.get("name", "")
++            if not name:
++                continue
++            arguments = data.get("arguments", {})
++            completed.append(
++                (
++                    match.start(),
++                    match.end(),
++                    name,
++                    json.dumps(arguments, ensure_ascii=False)
++                    if isinstance(arguments, dict)
++                    else str(arguments),
++                )
++            )
++
++        for match in self.STREAM_BRACKET_PATTERN.finditer(text):
++            try:
++                arguments = json.loads(match.group(2))
++            except json.JSONDecodeError:
++                continue
++
++            completed.append(
++                (
++                    match.start(),
++                    match.end(),
++                    match.group(1).strip(),
++                    json.dumps(arguments, ensure_ascii=False)
++                    if isinstance(arguments, dict)
++                    else str(arguments),
++                )
++            )
++
++        completed.sort(key=lambda call: call[0])
++        return completed
++
+     def extract_tool_calls_streaming(
+         self,
+         previous_text: str,
+@@ -122,36 +183,34 @@ class QwenToolParser(ToolParser):
+         delta_token_ids: Sequence[int] | None = None,
+         request: dict[str, Any] | None = None,
+     ) -> dict[str, Any] | None:
+-        """
+-        Extract tool calls from streaming Qwen model output.
+-        """
+-        # Check for tool call markers
++        """Extract newly completed calls from streaming Qwen model output."""
+         has_tool_marker = (
+             "<tool_call>" in current_text or "[Calling tool:" in current_text
+         )
+-
+         if not has_tool_marker:
+             return {"content": delta_text}
+ 
+-        # If we're in a tool call, accumulate and parse at the end
+-        # For simplicity, return None during accumulation
+-        if "</tool_call>" in delta_text or ")]" in delta_text:
+-            # Tool call complete, parse the whole thing
+-            result = self.extract_tool_calls(current_text)
+-            if result.tools_called:
+-                return {
+-                    "tool_calls": [
+-                        {
+-                            "index": i,
+-                            "id": tc["id"],
+-                            "type": "function",
+-                            "function": {
+-                                "name": tc["name"],
+-                                "arguments": tc["arguments"],
+-                            },
+-                        }
+-                        for i, tc in enumerate(result.tool_calls)
+-                    ]
++        # A block is new when its closing delimiter was not present in the
++        # previous cumulative text.  Count only valid prior blocks so malformed
++        # calls do not leave gaps in OpenAI-compatible tool-call indices.
++        previous_length = len(previous_text)
++        completed = self._completed_tool_calls(current_text)
++        emitted_index = sum(1 for call in completed if call[1] <= previous_length)
++        new_calls = [call for call in completed if call[1] > previous_length]
++
++        if not new_calls:
++            return None
++
++        tool_calls = []
++        for _, _, name, arguments in new_calls:
++            tool_calls.append(
++                {
++                    "index": emitted_index,
++                    "id": generate_tool_id(),
++                    "type": "function",
++                    "function": {"name": name, "arguments": arguments},
+                 }
++            )
++            emitted_index += 1
+ 
+-        return None
++        return {"tool_calls": tool_calls}

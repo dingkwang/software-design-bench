@@ -1,0 +1,104 @@
+diff --git a/sqlglot/optimizer/helpers.py b/sqlglot/optimizer/helpers.py
+index 56ef9b9d..39faceb1 100644
+--- a/sqlglot/optimizer/helpers.py
++++ b/sqlglot/optimizer/helpers.py
+@@ -6,6 +6,21 @@ from sqlglot.optimizer.scope import find_in_scope, walk_in_scope
+ WINDOW_HAS_AGGREGATE = "window_has_aggregate"
+ 
+ 
++def is_implicit_group_by_all(select: exp.Select) -> bool:
++    """Bare GROUP BY ALL infers its keys from the SELECT list, unlike ALL as a
++    grouping-sets modifier (e.g. GROUP BY ALL CUBE (...) or GROUP BY ALL a, b)."""
++    group = select.args.get("group")
++    if not group or not group.args.get("all"):
++        return False
++
++    return not (
++        group.expressions
++        or group.args.get("cube")
++        or group.args.get("rollup")
++        or group.args.get("grouping_sets")
++    )
++
++
+ def projection_has_aggregate(
+     projection: exp.Expr,
+     windows: list[exp.Window] | None = None,
+diff --git a/sqlglot/optimizer/merge_subqueries.py b/sqlglot/optimizer/merge_subqueries.py
+index e6fe3df3..5d0bf34d 100644
+--- a/sqlglot/optimizer/merge_subqueries.py
++++ b/sqlglot/optimizer/merge_subqueries.py
+@@ -6,6 +6,7 @@ from collections import Counter, defaultdict
+ 
+ from sqlglot import expressions as exp
+ from sqlglot.helper import find_new_name, seq_get
++from sqlglot.optimizer.helpers import is_implicit_group_by_all
+ from sqlglot.optimizer.scope import Scope, find_all_in_scope, traverse_scope
+ 
+ if t.TYPE_CHECKING:
+@@ -233,7 +234,10 @@ def _mergeable(
+     def _window_projection_blocks_merge(window_aliases: set[str]) -> bool:
+         """A window function's result depends on the full row set it sees, so merging the
+         subquery into the outer query is unsafe when:
+-          - the outer query filters or joins (WHERE/JOIN), which changes that row set, or
++          - the outer query filters or joins (WHERE/JOIN), which changes that row set,
++          - the outer query is a bare GROUP BY ALL, which implicitly groups by every
++            projection (unlike ALL as a grouping-sets modifier, e.g. GROUP BY ALL
++            CUBE (...)), or
+           - a window column is referenced in an operation that isn't pushed down
+             (GROUP BY, ORDER BY, HAVING, aggregate).
+         """
+@@ -243,6 +247,9 @@ def _mergeable(
+         if outer_args.get("where") or outer_args.get("joins"):
+             return True
+ 
++        if is_implicit_group_by_all(t.cast(exp.Select, outer)):
++            return True
++
+         return any(
+             column.table == inner_name
+             and column.name in window_aliases
+diff --git a/sqlglot/optimizer/pushdown_projections.py b/sqlglot/optimizer/pushdown_projections.py
+index fc706733..0611a74b 100644
+--- a/sqlglot/optimizer/pushdown_projections.py
++++ b/sqlglot/optimizer/pushdown_projections.py
+@@ -6,7 +6,7 @@ from collections import defaultdict, deque
+ from sqlglot import alias, exp
+ from sqlglot.errors import OptimizeError
+ from sqlglot.helper import seq_get
+-from sqlglot.optimizer.helpers import projection_has_aggregate
++from sqlglot.optimizer.helpers import is_implicit_group_by_all, projection_has_aggregate
+ from sqlglot.optimizer.journal import Journal, record
+ from sqlglot.optimizer.scope import Scope, find_all_in_scope, traverse_scope
+ 
+@@ -294,7 +294,7 @@ def projection_reachability(
+ 
+         if isinstance(query, exp.Select):
+             windows = query.args.get("windows")
+-            group_all = _is_implicit_group_by_all(query)
++            group_all = is_implicit_group_by_all(query)
+             group_by_ordinals[scope] = _group_by_ordinal_refs(query)
+             ordinals = {id(s) for _, s in group_by_ordinals[scope]}
+             first_aggregate: DependencyNode | None = None
+@@ -558,21 +558,6 @@ def default_selection(is_agg: bool) -> exp.Alias:
+     return alias(exp.Max(this=exp.Literal.number(1)) if is_agg else "1", "_").assert_is(exp.Alias)
+ 
+ 
+-def _is_implicit_group_by_all(select: exp.Select) -> bool:
+-    """Bare GROUP BY ALL infers its keys from the SELECT list, unlike ALL as a
+-    grouping-sets modifier (e.g. GROUP BY ALL CUBE (...) or GROUP BY ALL a, b)."""
+-    group = select.args.get("group")
+-    if not group or not group.args.get("all"):
+-        return False
+-
+-    return not (
+-        group.expressions
+-        or group.args.get("cube")
+-        or group.args.get("rollup")
+-        or group.args.get("grouping_sets")
+-    )
+-
+-
+ def _group_by_ordinal_refs(
+     select: exp.Select,
+ ) -> list[tuple[exp.Literal, exp.Expr]]:

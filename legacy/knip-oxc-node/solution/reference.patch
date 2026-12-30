@@ -1,0 +1,93 @@
+diff --git a/packages/knip/src/binaries/fallback.ts b/packages/knip/src/binaries/fallback.ts
+index 255fc4b..cdb998a 100644
+--- a/packages/knip/src/binaries/fallback.ts
++++ b/packages/knip/src/binaries/fallback.ts
+@@ -29,7 +29,7 @@ const commandFlagBinaries = new Map([
+ ]);
+ 
+ // Binaries with entry at first positional arg
+-const positionals = new Set(['babel-node', 'execa', 'jiti', 'oxnode', 'zx']);
++const positionals = new Set(['babel-node', 'execa', 'jiti', 'zx']);
+ 
+ // Binaries where each positional arg is a separate script
+ const positionalBinaries = new Set(['concurrently']);
+diff --git a/packages/knip/src/plugins/index.ts b/packages/knip/src/plugins/index.ts
+index 81c0108..57b6ff5 100644
+--- a/packages/knip/src/plugins/index.ts
++++ b/packages/knip/src/plugins/index.ts
+@@ -109,6 +109,7 @@ import { default as openapiTs } from './openapi-ts/index.ts';
+ import { default as openclaw } from './openclaw/index.ts';
+ import { default as orval } from './orval/index.ts';
+ import { default as osls } from './osls/index.ts';
++import { default as oxcNode } from './oxc-node/index.ts';
+ import { default as oxfmt } from './oxfmt/index.ts';
+ import { default as oxlint } from './oxlint/index.ts';
+ import { default as pandaCss } from './panda-css/index.ts';
+@@ -331,6 +332,7 @@ export const Plugins = {
+   openclaw,
+   orval,
+   osls,
++  'oxc-node': oxcNode,
+   oxfmt,
+   oxlint,
+   'panda-css': pandaCss,
+diff --git a/packages/knip/src/plugins/node/index.ts b/packages/knip/src/plugins/node/index.ts
+index 9192658..833a9f8 100644
+--- a/packages/knip/src/plugins/node/index.ts
++++ b/packages/knip/src/plugins/node/index.ts
+@@ -31,7 +31,7 @@ const hasNodeTest = (
+     script =>
+       typeof script === 'string' &&
+       getScriptCommands(script, cwd).some(
+-        ({ binary, args }) => (binary === 'node' || binary === 'nub') && args.includes('--test')
++        ({ binary, args }) => (binary === 'node' || binary === 'nub' || binary === 'oxnode') && args.includes('--test')
+       )
+   );
+   hasNodeTestCache.set(scripts, result);
+diff --git a/packages/knip/src/plugins/oxc-node/index.ts b/packages/knip/src/plugins/oxc-node/index.ts
+new file mode 100644
+index 0000000..95e9da7
+--- /dev/null
++++ b/packages/knip/src/plugins/oxc-node/index.ts
+@@ -0,0 +1,21 @@
++import type { Args } from '../../types/args.ts';
++import type { Plugin } from '../../types/config.ts';
++import { args as nodeArgs } from '../node/index.ts';
++
++// https://oxc.rs/docs/guide/usage/oxc-node.html
++
++const title = 'oxc-node';
++
++const args = {
++  ...nodeArgs,
++  binaries: ['oxnode'],
++  string: [...nodeArgs.string, 'exclude', 'include', 'tsconfig'],
++  args: (args: string[]) => (args[0] === 'watch' ? args.slice(1) : args),
++} satisfies Args;
++
++const plugin: Plugin = {
++  title,
++  args,
++};
++
++export default plugin;
+diff --git a/packages/knip/src/types/PluginNames.ts b/packages/knip/src/types/PluginNames.ts
+index b061840..f8a1860 100644
+--- a/packages/knip/src/types/PluginNames.ts
++++ b/packages/knip/src/types/PluginNames.ts
+@@ -110,6 +110,7 @@ export type PluginName =
+   | 'openclaw'
+   | 'orval'
+   | 'osls'
++  | 'oxc-node'
+   | 'oxfmt'
+   | 'oxlint'
+   | 'panda-css'
+@@ -332,6 +333,7 @@ export const pluginNames = [
+   'openclaw',
+   'orval',
+   'osls',
++  'oxc-node',
+   'oxfmt',
+   'oxlint',
+   'panda-css',

@@ -1,0 +1,96 @@
+diff --git a/src/infra/state-migrations.doctor.ts b/src/infra/state-migrations.doctor.ts
+index 5192f683bf9..a03754f5328 100644
+--- a/src/infra/state-migrations.doctor.ts
++++ b/src/infra/state-migrations.doctor.ts
+@@ -1037,7 +1037,6 @@ type LegacyStateMigrationExecutionPlan = {
+   skipAgentScopedMigrations?: boolean;
+   pluginStateMigrationInventory?: PluginDoctorStateMigrationInventory;
+   deferPostSessionPluginMigrations?: boolean;
+-  allowRetainedExecApprovals?: boolean;
+   legacySessionSurfaces: PreparedLegacySessionSurfaces;
+   beforeWorkspaceStateMigration?: (config: OpenClawConfig) => Promise<void>;
+ };
+@@ -1359,16 +1358,9 @@ function buildLegacyStateMigrationSteps(params: LegacyStateMigrationExecutionPla
+           { source: pathEndpoints(detected.managedOutgoingImages.sourceDir) },
+         ),
+         ownerStep("apns-registrations", detected.apns, migrateLegacyApnsRegistrations),
+-        ownerStep(
+-          "exec-approvals",
+-          detected.execApprovals,
+-          (options) =>
+-            migrateLegacyExecApprovals({
+-              ...options,
+-              allowRetainedConflict: params.allowRetainedExecApprovals,
+-            }),
+-          { source: [...pathEndpoints(detected.execApprovals.sourcePath), stateDatabase] },
+-        ),
++        ownerStep("exec-approvals", detected.execApprovals, migrateLegacyExecApprovals, {
++          source: [...pathEndpoints(detected.execApprovals.sourcePath), stateDatabase],
++        }),
+         ownerStep("mcp-oauth", detected.mcpOauth, migrateLegacyMcpOAuthStores, {
+           source: pathEndpoints(detected.mcpOauth.sourceDir, ...detected.mcpOauth.sourcePaths),
+         }),
+@@ -2425,7 +2417,6 @@ async function executeLegacyStateMigrations(
+       pluginStateMigrationInventory,
+       legacySessionSurfaces,
+       beforeWorkspaceStateMigration: params.beforeWorkspaceStateMigration,
+-      allowRetainedExecApprovals: params.allowRetainedExecApprovals,
+     }).remaining;
+   };
+   const finishBlockedPlan = (blocked: {
+diff --git a/src/infra/state-migrations.doctor.types.ts b/src/infra/state-migrations.doctor.types.ts
+index 6f51769248e..9fcf6e54332 100644
+--- a/src/infra/state-migrations.doctor.types.ts
++++ b/src/infra/state-migrations.doctor.types.ts
+@@ -12,7 +12,6 @@ export type AutoMigrateLegacyStateParams = {
+   cfg: OpenClawConfigWithLegacyRoster;
+   sourceConfigBeforeMigrations?: OpenClawConfigWithLegacyRoster;
+   invocationPurpose?: LegacyStateMigrationInvocationPurpose;
+-  allowRetainedExecApprovals?: boolean;
+   integrityCheck?: "quick" | "full";
+   reuseCleanCloseIntegrity?: boolean;
+   inspectedSessionEntryPaths?: readonly string[];
+diff --git a/src/infra/state-migrations.exec-approvals.ts b/src/infra/state-migrations.exec-approvals.ts
+index f4dd5253aad..14af4fc1a4c 100644
+--- a/src/infra/state-migrations.exec-approvals.ts
++++ b/src/infra/state-migrations.exec-approvals.ts
+@@ -465,7 +465,6 @@ async function migrateWithExclusiveStateOwnership(params: {
+   stateRoot: Root;
+   stateDir: string;
+   env: NodeJS.ProcessEnv;
+-  allowRetainedConflict?: boolean;
+ }): Promise<MigrationMessages> {
+   const sourcePath = params.detected.sourcePath;
+   const source = new LegacyMigrationSourceClaim<LegacySourceSnapshot>({
+@@ -563,8 +562,9 @@ async function migrateWithExclusiveStateOwnership(params: {
+       warnings: [
+         `${result.message}${restoreError ? ` Claim restore failed: ${restoreError}` : ""}`,
+       ],
+-      // Startup can serve canonical policy once the conflicting source is safely retained.
+-      ...(params.allowRetainedConflict && !restoreError && result.decision === "canonical-preserved"
++      // Canonical SQLite policy stays in force and the source is retained, so
++      // this conflict cannot block startup or later independent repairs.
++      ...(!restoreError && result.decision === "canonical-preserved"
+         ? { warningDisposition: "recoverable" as const }
+         : {}),
+     };
+@@ -607,7 +607,6 @@ async function migrateWithExclusiveStateOwnership(params: {
+ /** Import or retire the old file under exclusive state ownership. */
+ export async function migrateLegacyExecApprovals(params: {
+   detected?: LegacyExecApprovalsDetection;
+-  allowRetainedConflict?: boolean;
+   stateDir: string;
+   env?: NodeJS.ProcessEnv;
+ }): Promise<MigrationMessages> {
+diff --git a/src/state/state-upgrade.ts b/src/state/state-upgrade.ts
+index 5413b90c4f4..6bf6b02244d 100644
+--- a/src/state/state-upgrade.ts
++++ b/src/state/state-upgrade.ts
+@@ -313,7 +313,6 @@ export async function upgradeStateDirectory(params: {
+                     doctorOnlyStateMigrations: true,
+                     configIncludedPaths: snapshot.includedPaths,
+                     legacySessionSurfaces,
+-                    allowRetainedExecApprovals: true,
+                   });
+                   logStateMigrationResult(legacy, log);
+                   throwIfDoctorStateMigrationRefused(legacy.stepReceipts);

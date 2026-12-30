@@ -1,0 +1,61 @@
+diff --git a/agent/codex_runtime.py b/agent/codex_runtime.py
+index 87e6bc5d7c9..30b86c61710 100644
+--- a/agent/codex_runtime.py
++++ b/agent/codex_runtime.py
+@@ -933,15 +933,8 @@ def run_codex_app_server_turn(
+         and (should_review_memory or should_review_skills)
+     ):
+         try:
+-            # Keep the review fork's in-place transcript normalization from
+-            # mutating the live foreground messages after persistence.  A
+-            # shallow list copy still aliases nested tool-call/content data,
+-            # which can make the next rebuilt request diverge from the cached
+-            # prefix.
+-            from agent.turn_finalizer import _clone_background_review_messages
+-
+             agent._spawn_background_review(
+-                messages_snapshot=_clone_background_review_messages(messages),
++                messages_snapshot=list(messages),
+                 review_memory=should_review_memory,
+                 review_skills=should_review_skills,
+             )
+diff --git a/agent/turn_finalizer.py b/agent/turn_finalizer.py
+index dbe073495f3..93506f680cf 100644
+--- a/agent/turn_finalizer.py
++++ b/agent/turn_finalizer.py
+@@ -819,14 +819,10 @@ def finalize_turn(
+         and (_should_review_memory or _should_review_skills)
+     ):
+         try:
+-            # The review fork sanitizes and repairs its private transcript in
+-            # place.  A shallow list copy would leave the message dicts (and
+-            # nested tool-call/content containers) shared with the live
+-            # foreground transcript, allowing the review to mutate the
+-            # representation that was just persisted and break prefix-cache
+-            # parity on the next turn.
++            # _spawn_background_review clones the snapshot structurally so
++            # the fork's in-place sanitizers can't reach the live transcript.
+             agent._spawn_background_review(
+-                messages_snapshot=_clone_background_review_messages(messages),
++                messages_snapshot=list(messages),
+                 review_memory=_should_review_memory,
+                 review_skills=_should_review_skills,
+             )
+diff --git a/run_agent.py b/run_agent.py
+index 6ec67b2a4e1..86b62db3726 100644
+--- a/run_agent.py
++++ b/run_agent.py
+@@ -2021,6 +2021,13 @@ class AIAgent:
+             if not enabled:
+                 return
+ 
++        # Structural clone at the single chokepoint every review path
++        # (automatic, /refine, idle-queue deferral) goes through. The fork
++        # sanitizes its transcript in place; a shallow copy would alias the
++        # nested tool_calls/content containers of the live history (#100795).
++        from agent.turn_finalizer import _clone_background_review_messages
++        messages_snapshot = _clone_background_review_messages(messages_snapshot)
++
+         kwargs = dict(
+             messages_snapshot=messages_snapshot,
+             review_memory=review_memory,

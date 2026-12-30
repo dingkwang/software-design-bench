@@ -1,0 +1,91 @@
+diff --git a/packages/core/src/Mark.ts b/packages/core/src/Mark.ts
+index be2fc9314..a85f24fca 100644
+--- a/packages/core/src/Mark.ts
++++ b/packages/core/src/Mark.ts
+@@ -25,6 +25,11 @@ export interface MarkConfig<Options = any, Storage = any> extends ExtendableConf
+       }) => MarkViewRenderer)
+     | null
+ 
++  /**
++   * Controls whether unsetAllMarks removes this mark. Defaults to `true`.
++   */
++  clearable?: boolean | (() => boolean)
++
+   /**
+    * Keep mark after split node
+    */
+diff --git a/packages/core/src/commands/unsetAllMarks.ts b/packages/core/src/commands/unsetAllMarks.ts
+index 91a28962e..344c26a52 100644
+--- a/packages/core/src/commands/unsetAllMarks.ts
++++ b/packages/core/src/commands/unsetAllMarks.ts
+@@ -1,32 +1,64 @@
++import type { MarkConfig } from '../Mark.js'
++import { getExtensionField } from '../helpers/getExtensionField.js'
+ import type { RawCommands } from '../types.js'
++import { callOrReturn } from '../utilities/callOrReturn.js'
+ 
+ declare module '@tiptap/core' {
+   interface Commands<ReturnType> {
+     unsetAllMarks: {
+       /**
+-       * Remove all marks in the current selection.
++       * Remove all clearable marks in the current selection.
++       * @param options.ignoreClearable Remove all marks, including non-clearable marks. Defaults to `false`.
+        * @example editor.commands.unsetAllMarks()
+        */
+-      unsetAllMarks: () => ReturnType
++      unsetAllMarks: (options?: { ignoreClearable?: boolean }) => ReturnType
+     }
+   }
+ }
+ 
+ export const unsetAllMarks: RawCommands['unsetAllMarks'] =
+-  () =>
+-  ({ tr, dispatch }) => {
++  (options = {}) =>
++  ({ tr, dispatch, editor }) => {
+     const { selection } = tr
+     const { empty, ranges } = selection
+ 
+-    if (empty) {
++    if (empty || !dispatch) {
+       return true
+     }
+ 
+-    if (dispatch) {
++    if (options.ignoreClearable) {
+       ranges.forEach(range => {
+         tr.removeMark(range.$from.pos, range.$to.pos)
+       })
++
++      return true
+     }
+ 
++    editor.extensionManager.extensions.forEach(extension => {
++      if (extension.type !== 'mark') {
++        return
++      }
++
++      const type = editor.schema.marks[extension.name]
++      const context = {
++        name: extension.name,
++        options: extension.options,
++        storage: extension.storage,
++        editor,
++        type,
++      }
++      const clearable =
++        callOrReturn(getExtensionField<MarkConfig['clearable']>(extension, 'clearable', context)) ??
++        true
++
++      if (!clearable) {
++        return
++      }
++
++      ranges.forEach(range => {
++        tr.removeMark(range.$from.pos, range.$to.pos, type)
++      })
++    })
++
+     return true
+   }

@@ -1,0 +1,187 @@
+diff --git a/src/auto-reply/reply/command-gates.ts b/src/auto-reply/reply/command-gates.ts
+index 059acb926679..48f8939984c2 100644
+--- a/src/auto-reply/reply/command-gates.ts
++++ b/src/auto-reply/reply/command-gates.ts
+@@ -7,6 +7,7 @@ import {
+   type CommandFlagKey,
+ } from "../../config/commands.flags.js";
+ import { logVerbose } from "../../globals.js";
++import { isInternalMessageChannel } from "../../utils/message-channel.js";
+ import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
+ import type { ReplyPayload } from "../types.js";
+ import type {
+@@ -43,7 +44,6 @@ export function defineAuthorizedTextCommand<T>(
+     label: string;
+     match: (body: string, params: HandleCommandsParams) => T | null;
+     ownerOnly?: boolean | ((params: HandleCommandsParams, match: T) => boolean);
+-    silentUnauthorized?: boolean;
+   },
+   run: (
+     params: HandleCommandsParams,
+@@ -60,7 +60,7 @@ export function defineAuthorizedTextCommand<T>(
+     }
+     const unauthorized = rejectUnauthorizedCommand(params, options.label);
+     if (unauthorized) {
+-      return options.silentUnauthorized ? { shouldContinue: false } : unauthorized;
++      return unauthorized;
+     }
+     const ownerOnly =
+       typeof options.ownerOnly === "function"
+@@ -81,7 +81,6 @@ export function defineGatewayControlCommand(
+       label,
+       match: (body) => (body === label ? true : null),
+       ownerOnly: true,
+-      silentUnauthorized: true,
+     },
+     async (params) => {
+       if (!isRestartEnabled(params.cfg)) {
+@@ -104,7 +103,7 @@ export function rejectUnauthorizedCommand(
+       params.command.assertAuthorizedCurrent?.();
+       return null;
+     } catch {
+-      // Preserve native refusals and silent text-command denial below.
++      // Fall through to the denial below.
+     }
+   }
+   logVerbose(
+@@ -113,6 +112,13 @@ export function rejectUnauthorizedCommand(
+   if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
+     return commandReply("You are not authorized to use this command.");
+   }
++  // Gateway clients are authenticated operators: name the policy that denied them.
++  // External text senders stay silent so strangers in shared chats get no reply.
++  if (isInternalMessageChannel(params.command.channel)) {
++    return commandReply(
++      'You are not authorized to use this command: `commands.allowFrom` does not include this Gateway client. Add your Gateway user profile ID to `commands.allowFrom`, or move its `"*"` entries to per-channel keys so Control UI commands follow operator access.',
++    );
++  }
+   return { shouldContinue: false };
+ }
+ 
+diff --git a/src/auto-reply/reply/commands-context-command.ts b/src/auto-reply/reply/commands-context-command.ts
+index 361b7c3e1a8a..646afb8f352f 100644
+--- a/src/auto-reply/reply/commands-context-command.ts
++++ b/src/auto-reply/reply/commands-context-command.ts
+@@ -6,7 +6,6 @@ export const handleContextCommand: CommandHandler = defineAuthorizedTextCommand(
+   {
+     label: "/context",
+     match: (body) => matchCommandPrefix(body, "/context"),
+-    silentUnauthorized: true,
+   },
+   async (params) => ({ shouldContinue: false, reply: await buildContextReply(params) }),
+ );
+diff --git a/src/auto-reply/reply/commands-diagnostics.ts b/src/auto-reply/reply/commands-diagnostics.ts
+index 127553e41e86..c87c12bd463e 100644
+--- a/src/auto-reply/reply/commands-diagnostics.ts
++++ b/src/auto-reply/reply/commands-diagnostics.ts
+@@ -53,7 +53,6 @@ export const handleDiagnosticsCommand: CommandHandler = defineAuthorizedTextComm
+     label: DIAGNOSTICS_COMMAND,
+     match: (body) => matchCommandPrefix(body.trim(), DIAGNOSTICS_COMMAND, { allowColon: true }),
+     ownerOnly: true,
+-    silentUnauthorized: true,
+   },
+   async (input, args) => {
+     const params = { ...input, command: { ...input.command } };
+diff --git a/src/auto-reply/reply/commands-info.ts b/src/auto-reply/reply/commands-info.ts
+index 35c0c48f846b..bbf995ad5ed7 100644
+--- a/src/auto-reply/reply/commands-info.ts
++++ b/src/auto-reply/reply/commands-info.ts
+@@ -55,7 +55,7 @@ async function resolveSkillCommands(params: HandleCommandsParams, requireFullLis
+ }
+ 
+ export const handleHelpCommand: CommandHandler = defineAuthorizedTextCommand(
+-  { label: "/help", match: (body) => (body === "/help" ? true : null), silentUnauthorized: true },
++  { label: "/help", match: (body) => (body === "/help" ? true : null) },
+   (params) => commandReply(buildHelpMessage(params.cfg)),
+ );
+ 
+@@ -63,7 +63,6 @@ export const handleCommandsListCommand: CommandHandler = defineAuthorizedTextCom
+   {
+     label: "/commands",
+     match: (body) => (body === "/commands" ? true : null),
+-    silentUnauthorized: true,
+   },
+   async (params) => {
+     const skillCommands = await resolveSkillCommands(params);
+@@ -90,7 +89,6 @@ export const handleSkillCommandUsage: CommandHandler = defineAuthorizedTextComma
+   {
+     label: "/skill",
+     match: (body) => matchCommandPrefix(body, "/skill"),
+-    silentUnauthorized: true,
+   },
+   async (params) => {
+     const normalized = params.command.commandBodyNormalized;
+@@ -242,7 +240,6 @@ export const handleStatusCommand: CommandHandler = defineAuthorizedTextCommand(
+         ? normalized
+         : null;
+     },
+-    silentUnauthorized: true,
+   },
+   async (params, normalizedStatusCommand) => {
+     if (normalizedStatusCommand === "/status plugins") {
+diff --git a/src/auto-reply/reply/commands-session.ts b/src/auto-reply/reply/commands-session.ts
+index af4b1c8a9fb0..deba80506513 100644
+--- a/src/auto-reply/reply/commands-session.ts
++++ b/src/auto-reply/reply/commands-session.ts
+@@ -208,7 +208,6 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
+   {
+     label: "/usage",
+     match: (body) => matchCommandPrefix(body, "/usage"),
+-    silentUnauthorized: true,
+   },
+   async (params, rawArgs) => {
+     const requested = rawArgs ? normalizeUsageDisplay(rawArgs) : undefined;
+@@ -253,7 +252,7 @@ export const handleUsageCommand: CommandHandler = defineAuthorizedTextCommand(
+ );
+ 
+ export const handleFastCommand: CommandHandler = defineAuthorizedTextCommand(
+-  { label: "/fast", match: (body) => matchCommandPrefix(body, "/fast"), silentUnauthorized: true },
++  { label: "/fast", match: (body) => matchCommandPrefix(body, "/fast") },
+   async (params, rawArgs) => {
+     const rawMode = normalizeLowercaseStringOrEmpty(rawArgs);
+     if (!rawMode || rawMode === "status") {
+@@ -301,7 +300,6 @@ export const handleSessionCommand: CommandHandler = defineAuthorizedTextCommand(
+     label: SESSION_COMMAND_PREFIX,
+     match: (body) =>
+       /^\/session(?:\s|$)/.test(body) ? body.slice(SESSION_COMMAND_PREFIX.length).trim() : null,
+-    silentUnauthorized: true,
+   },
+   async (params, rest) => {
+     const tokens = rest.split(/\s+/).filter(Boolean);
+diff --git a/src/auto-reply/reply/commands-subagents.ts b/src/auto-reply/reply/commands-subagents.ts
+index 3e074c51a862..476afb97cc26 100644
+--- a/src/auto-reply/reply/commands-subagents.ts
++++ b/src/auto-reply/reply/commands-subagents.ts
+@@ -22,7 +22,6 @@ export const handleSubagentsCommand: CommandHandler = defineAuthorizedTextComman
+         ? null
+         : { action: "agents", restTokens: [] };
+     },
+-    silentUnauthorized: true,
+   },
+   async (params, { action, restTokens }) => {
+     if (action === "help") {
+diff --git a/src/auto-reply/reply/commands-tts.ts b/src/auto-reply/reply/commands-tts.ts
+index 63c00402d0b4..bfa0a09a34fc 100644
+--- a/src/auto-reply/reply/commands-tts.ts
++++ b/src/auto-reply/reply/commands-tts.ts
+@@ -292,7 +292,7 @@ async function handleTtsStatusAction(
+ }
+ 
+ export const handleTtsCommands: CommandHandler = defineAuthorizedTextCommand(
+-  { label: "TTS command", match: parseTtsCommand, silentUnauthorized: true },
++  { label: "TTS command", match: parseTtsCommand },
+   async (params, parsed) => {
+     const accountId = params.ctx?.AccountId;
+     const config = resolveTtsConfig(params.cfg, {
+diff --git a/src/auto-reply/reply/commands-whoami.ts b/src/auto-reply/reply/commands-whoami.ts
+index 9bafa029e90a..2fea2442baa9 100644
+--- a/src/auto-reply/reply/commands-whoami.ts
++++ b/src/auto-reply/reply/commands-whoami.ts
+@@ -5,7 +5,6 @@ export const handleWhoamiCommand: CommandHandler = defineAuthorizedTextCommand(
+   {
+     label: "/whoami",
+     match: (body) => (body === "/whoami" ? true : null),
+-    silentUnauthorized: true,
+   },
+   (params) => {
+     const senderId = params.ctx.SenderId ?? "";

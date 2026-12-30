@@ -1,0 +1,69 @@
+diff --git a/src/auto-reply/commands-registry.shared.ts b/src/auto-reply/commands-registry.shared.ts
+index 5bd724e10f9..a3a9b42e8f9 100644
+--- a/src/auto-reply/commands-registry.shared.ts
++++ b/src/auto-reply/commands-registry.shared.ts
+@@ -216,6 +216,8 @@ export function buildBuiltinChatCommands(
+     ),
+     defineBuiltinCommand("login", "Connect a model provider.", "management", "standard", {
+       modelIndependent: "always",
++      // Only `/login cancel` runs beside an active turn; a new sign-in waits for it.
++      activeRunSafe: (args) => /^cancel$/iu.test(args),
+       nativeProviders: ["discord", "slack", "telegram"],
+       args: [defineCommandArgument("provider", "Provider or connection method")],
+     }),
+@@ -390,6 +392,12 @@ export function buildBuiltinChatCommands(
+         const parsed = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help");
+         return parsed !== null && (parsed.action !== "steer" || !parsed.args);
+       },
++      // Cancel stops the running turn; sessions and help only read. Every other action
++      // changes the session or waits on its ACP runtime, so it queues behind the turn.
++      activeRunSafe: (args) => {
++        const action = parseSlashCommandOrNull(`/acp ${args}`, "/acp", "help")?.action;
++        return action === "cancel" || action === "sessions" || action === "help";
++      },
+       args: [
+         defineCommandArgument("action", "Action to run", {
+           preferAutocomplete: true,
+diff --git a/src/auto-reply/commands-registry.ts b/src/auto-reply/commands-registry.ts
+index 6aba1b49acc..5e3d12ed951 100644
+--- a/src/auto-reply/commands-registry.ts
++++ b/src/auto-reply/commands-registry.ts
+@@ -223,10 +223,16 @@ export function isActiveRunSafeCommandTurn(params: {
+             ? resolveTextCommand(`/${commandTurn.commandName}`, params.cfg)
+             : null)
+         )?.command;
+-  return (
+-    command?.activeRunSafe === true ||
+-    (command?.key === "login" && /^\/login\s+cancel$/iu.test(commandTurn.body?.trim() ?? ""))
+-  );
++  const policy = command?.activeRunSafe;
++  if (!command || policy === undefined) {
++    return false;
++  }
++  if (policy === true) {
++    return true;
++  }
++  // Argument-scoped safety needs the typed arguments; a body that is not this command is not safe.
++  const typed = resolveTextCommand(commandTurn.body ?? "", params.cfg);
++  return typed?.command.key === command.key && policy(typed.args ?? "");
+ }
+ 
+ /** Parses raw command arguments according to the command definition. */
+diff --git a/src/auto-reply/commands-registry.types.ts b/src/auto-reply/commands-registry.types.ts
+index c44c945fe5c..158c039592f 100644
+--- a/src/auto-reply/commands-registry.types.ts
++++ b/src/auto-reply/commands-registry.types.ts
+@@ -71,8 +71,11 @@ export type ChatCommandDefinition = {
+   category?: CommandCategory;
+   /** Progressive disclosure tier. Defaults to "standard" when omitted. */
+   tier?: CommandTier;
+-  /** Handler is safe to resolve while another run owns the session execution slot. */
+-  activeRunSafe?: true;
++  /**
++   * Handler is safe to resolve while another run owns the session execution slot. A function
++   * decides from the typed argument tail (for example only `/acp cancel`).
++   */
++  activeRunSafe?: true | ((args: string) => boolean);
+   /** Browser command forms that do not need the selected chat model; authorization still applies. */
+   modelIndependent?: "always" | "no-args" | "directive" | ((args: string) => boolean);
+ };

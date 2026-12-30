@@ -1,0 +1,66 @@
+diff --git a/plugins/platforms/photon/adapter.py b/plugins/platforms/photon/adapter.py
+index f509df80a2c..4dd2681af4e 100644
+--- a/plugins/platforms/photon/adapter.py
++++ b/plugins/platforms/photon/adapter.py
+@@ -38,7 +38,7 @@ else:
+ from gateway.config import Platform, PlatformConfig
+ from gateway.platforms._shared import coerce_port as _coerce_port
+ from gateway.platforms._shared import get_scoped_secret as _get_scoped_secret, send_error
+-from gateway.platforms.base import BasePlatformAdapter, SendResult
++from gateway.platforms.base import _SEND_RETRY_INLINE_WAIT_CAP_SECS, BasePlatformAdapter, SendResult
+ from gateway.platforms.event import MessageEvent, MessageType
+ from gateway.platforms.helpers import compile_mention_patterns, strip_markdown
+ from utils import atomic_json_write
+@@ -1315,6 +1315,10 @@ class PhotonAdapter(BasePlatformAdapter):
+         return (isinstance(raw, dict) and raw.get("retryable") is False
+                 and raw.get("error_class") in ("auth_or_config", "target_not_allowed"))
+ 
++    def _is_transient_send_failure(self, result: SendResult) -> bool:
++        return bool(result.retryable or result.retry_after is not None
++                    or self._is_rate_limited_error(result.error or "") or self._is_retryable_error(result.error or ""))
++
+     async def _send_with_retry(self, chat_id: str, content: str, reply_to: Optional[str] = None,
+                                metadata: Any = None, max_retries: int = 1, base_delay: float = 2.0) -> SendResult:
+         """Retry sends without the generic Markdown banner (replies are markdown or
+@@ -1330,12 +1334,17 @@ class PhotonAdapter(BasePlatformAdapter):
+         if self._is_permanent_sidecar_failure(result):
+             return result  # structured failure already carries the user-facing explanation
+         error_str = result.error or ""
+-        is_network = result.retryable or self._is_retryable_error(error_str)
++        is_network = self._is_transient_send_failure(result)
+         if not is_network and self._is_timeout_error(error_str):
+             return result
+         if is_network:
+             for attempt in range(1, max_retries + 1):
+-                delay = base_delay * (2 ** (attempt - 1))
++                delay = result.retry_after
++                if delay is None:
++                    delay = base_delay * (2 ** (attempt - 1))
++                elif delay > _SEND_RETRY_INLINE_WAIT_CAP_SECS:
++                    logger.error("[photon] Server asked to retry after %.0fs; not waiting inline: %s", delay, error_str)
++                    return result
+                 logger.warning("[photon] Send failed (attempt %d/%d, retrying in %.1fs): %s",
+                                attempt, max_retries, delay, error_str)
+                 await asyncio.sleep(delay)
+@@ -1345,12 +1354,18 @@ class PhotonAdapter(BasePlatformAdapter):
+                 error_str = result.error or ""
+                 if self._is_permanent_sidecar_failure(result):
+                     return result
+-                if not (result.retryable or self._is_retryable_error(error_str)):
++                if not self._is_transient_send_failure(result):
+                     break
+             else:
++                if result.retry_after is not None or self._is_rate_limited_error(error_str):
++                    logger.error("[photon] Still rate limited after %d retries: %s", max_retries, error_str)
++                    return result
+                 logger.error("[photon] Failed to deliver response after %d retries: %s", max_retries, error_str)
+-                # Fall through to plain text; for URL-only responses this bypasses richlink()
+-                # so a rich-link outage doesn't strand a sendable URL.
++                with contextlib.suppress(Exception):
++                    await self.send(chat_id=chat_id, reply_to=reply_to, metadata=metadata, content=(
++                        "\u26a0\ufe0f Message delivery failed after multiple attempts. "
++                        "Please try again \u2014 your request was processed but the response could not be sent."))
++                return result
+         logger.warning("[photon] Send failed: %s - retrying plain-text message", error_str)
+         fallback_result = await self._sidecar_send(
+             chat_id, text[: self.MAX_MESSAGE_LENGTH], richlink=False, markdown=False)

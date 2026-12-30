@@ -1,0 +1,26 @@
+diff --git a/src/infra/session-cost-usage.ts b/src/infra/session-cost-usage.ts
+index e2f4d41d26a..44e532d4569 100644
+--- a/src/infra/session-cost-usage.ts
++++ b/src/infra/session-cost-usage.ts
+@@ -2740,14 +2740,15 @@ export async function loadSessionLogs(params: {
+       }
+ 
+       // Get timestamp
+-      let timestamp = 0;
++      let timestamp = Number.NaN;
+       if (typeof parsed.timestamp === "string") {
+         timestamp = new Date(parsed.timestamp).getTime();
+-        if (Number.isNaN(timestamp)) {
+-          timestamp = 0;
+-        }
+-      } else if (typeof message.timestamp === "number") {
+-        timestamp = message.timestamp;
++      }
++      if (Number.isNaN(timestamp) && typeof message.timestamp === "number") {
++        timestamp = new Date(message.timestamp).getTime();
++      }
++      if (Number.isNaN(timestamp)) {
++        timestamp = 0;
+       }
+ 
+       // Get usage for assistant messages

@@ -1,0 +1,7 @@
+.agents
+.github/copilot-instructions.md
+AGENTS.md
+CLAUDE.md
+packages/knip/fixtures/plugins/mcp/.codex
+packages/knip/fixtures/plugins/mcp/.cursor
+packages/knip/fixtures/plugins/vitest19/packages/CLAUDE.md

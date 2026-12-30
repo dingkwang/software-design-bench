@@ -1,0 +1,66 @@
+diff --git a/nicegui/static/utils/dynamic_properties.js b/nicegui/static/utils/dynamic_properties.js
+index c13f955..fb62c23 100644
+--- a/nicegui/static/utils/dynamic_properties.js
++++ b/nicegui/static/utils/dynamic_properties.js
+@@ -1,29 +1,32 @@
+-export function convertDynamicProperties(obj, recursive) {
+-  if (typeof obj !== "object" || obj === null) {
+-    return;
+-  }
+-  if (Array.isArray(obj)) {
+-    if (recursive) {
+-      obj.forEach((v) => convertDynamicProperties(v, true));
+-    }
+-    return;
+-  }
+-  for (const [attr, value] of Object.entries(obj)) {
+-    if (attr.startsWith(":")) {
+-      try {
+-        try {
+-          obj[attr.slice(1)] = new Function(`return (${value})`)();
+-        } catch (e) {
+-          obj[attr.slice(1)] = eval(value);
+-        }
+-        delete obj[attr];
+-      } catch (e) {
+-        console.error(`Error while converting ${attr} attribute to function:`, e);
+-      }
+-    } else {
+-      if (recursive) {
+-        convertDynamicProperties(value, true);
+-      }
+-    }
+-  }
+-}
++// Keys that hold user data, not options: rows of AG Grid and datasets of ECharts.
++const DATA_KEYS = new Set(["rowData", "pinnedTopRowData", "pinnedBottomRowData", "source"]);
++
++export function convertDynamicProperties(obj, recursive) {
++  if (typeof obj !== "object" || obj === null) {
++    return;
++  }
++  if (Array.isArray(obj)) {
++    if (recursive) {
++      obj.forEach((v) => convertDynamicProperties(v, true));
++    }
++    return;
++  }
++  for (const [attr, value] of Object.entries(obj)) {
++    if (attr.startsWith(":")) {
++      try {
++        try {
++          obj[attr.slice(1)] = new Function(`return (${value})`)();
++        } catch (e) {
++          obj[attr.slice(1)] = eval(value);
++        }
++        delete obj[attr];
++      } catch (e) {
++        console.error(`Error while converting ${attr} attribute to function:`, e);
++      }
++    } else {
++      if (recursive && !DATA_KEYS.has(attr)) {
++        convertDynamicProperties(value, true);
++      }
++    }
++  }
++}

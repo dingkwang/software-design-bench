@@ -1,0 +1,62 @@
+diff --git a/src/agents/accepted-session-spawn.ts b/src/agents/accepted-session-spawn.ts
+index 3f0acab24ce8..9ce46d9539ae 100644
+--- a/src/agents/accepted-session-spawn.ts
++++ b/src/agents/accepted-session-spawn.ts
+@@ -13,7 +13,7 @@ export type AcceptedSessionSpawn = {
+   label?: string;
+   /** True only when this child owns a terminal completion for its requester. */
+   expectsCompletionMessage?: boolean;
+-  /** Host-recorded: the requester collects this child itself (sessions_spawn collect=true). */
++  /** Host-recorded: the requester still collects this child itself (sessions_spawn collect=true). */
+   collector?: true;
+ };
+ 
+@@ -57,6 +57,21 @@ export function retireAcceptedSessionSpawnCompletionForRun(
+   }
+ }
+ 
++/** A collected result preserves acceptance but ends its owed collection. */
++export function retireAcceptedSessionSpawnCollectionForRun(
++  instance: OperationalRunInstanceRef,
++  runIds: readonly string[],
++): void {
++  const receipts = acceptedSpawnsByRun.get(instance);
++  for (const runId of runIds) {
++    const accepted = receipts?.get(runId);
++    if (receipts && accepted?.collector) {
++      const { collector: _collected, ...settled } = accepted;
++      receipts.set(runId, settled);
++    }
++  }
++}
++
+ /** Normalize a tool result that accepted a child session spawn. */
+ export function normalizeAcceptedSessionSpawnResult(result: unknown): AcceptedSessionSpawn | null {
+   const details = asOptionalRecord(asOptionalRecord(result)?.details);
+diff --git a/src/agents/tools/agents-wait-tool.ts b/src/agents/tools/agents-wait-tool.ts
+index 3aa416af84bd..343bf6eedcdf 100644
+--- a/src/agents/tools/agents-wait-tool.ts
++++ b/src/agents/tools/agents-wait-tool.ts
+@@ -12,6 +12,7 @@ import { createAbortError } from "../../infra/abort-signal.js";
+ import { parseAgentSessionKey } from "../../routing/session-key.js";
+ import { resolveGlobalSingleton } from "../../shared/global-singleton.js";
+ import { createLazyImportLoader } from "../../shared/lazy-promise.js";
++import { retireAcceptedSessionSpawnCollectionForRun } from "../accepted-session-spawn.js";
+ import { resolveSubagentCompletionResultText } from "../subagents/completion/subagent-completion-result.js";
+ import { capFrozenResultText } from "../subagents/registry/subagent-registry-helpers.js";
+ import { subscribeSubagentRunChanges } from "../subagents/registry/subagent-registry-publication.js";
+@@ -523,6 +524,14 @@ async function collectNativeSubagentResults(
+     assertCurrent: params.assertCurrent,
+     abortError: () => createAbortError("agents_wait aborted."),
+   });
++  // Every harness runs tools under its admitted run, so collection settles that run's receipts.
++  const run = getGatewayToolCallerIdentity()?.operationalRunInstance;
++  if (run) {
++    retireAcceptedSessionSpawnCollectionForRun(
++      run,
++      result.completed.flatMap((entry) => (entry.status === "done" ? [entry.runId] : [])),
++    );
++  }
+   const noAuthorizedTargets =
+     result.completed.length === 0 && result.pending.length === 0 && Boolean(result.errors?.length);
+   return noAuthorizedTargets ? { ...result, success: false as const } : result;

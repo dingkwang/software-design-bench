@@ -1,0 +1,57 @@
+diff --git a/src/sqlfluff/dialects/dialect_tsql.py b/src/sqlfluff/dialects/dialect_tsql.py
+index a58ffcbe1..24700a253 100644
+--- a/src/sqlfluff/dialects/dialect_tsql.py
++++ b/src/sqlfluff/dialects/dialect_tsql.py
+@@ -275,11 +275,21 @@ tsql_dialect.insert_lexer_matchers(
+ 
+ tsql_dialect.patch_lexer_matchers(
+     [
+-        # Patching single_quote to allow for TSQL-style escaped quotes
++        # Patching single_quote to allow for TSQL-style escaped quotes.
++        # segment_kwargs mirror the ansi single_quote lexer so that
++        # raw_normalized() still strips the delimiters and unescapes, minus
++        # the backslash escapes which T-SQL does not have ('' is the only
++        # escape). Without them, rules comparing normalized identifiers
++        # (e.g. RF05 on a single-quoted alias) see the delimiters as part
++        # of the name.
+         RegexLexer(
+             "single_quote",
+             r"'([^']|'')*'",
+             CodeSegment,
++            segment_kwargs={
++                "quoted_value": (r"'((?:[^']|'')*)'", 1),
++                "escape_replacements": [(r"''", "'")],
++            },
+         ),
+         # Patching comments to remove hash comments
+         RegexLexer(
+diff --git a/test/fixtures/rules/std_rule_cases/RF05.yml b/test/fixtures/rules/std_rule_cases/RF05.yml
+index 0941a1291..8f9582889 100644
+--- a/test/fixtures/rules/std_rule_cases/RF05.yml
++++ b/test/fixtures/rules/std_rule_cases/RF05.yml
+@@ -502,3 +502,25 @@ test_pass_pivot_snowflake_complex:
+   configs:
+     core:
+       dialect: snowflake
++
++test_pass_tsql_single_quoted_alias:
++  # https://github.com/sqlfluff/sqlfluff/issues/6733
++  # The quote delimiters of a single-quoted alias are not special characters
++  # in the identifier itself.
++  pass_str: |
++    select
++        r.c.value('column[1]', 'varchar(10)') as 'Value'
++    from @xml.nodes('/rows/row') as r (c);
++  configs:
++    core:
++      dialect: tsql
++
++test_fail_tsql_single_quoted_alias_special_chars:
++  # A genuinely special character inside a single-quoted alias still fails.
++  fail_str: |
++    select
++        r.c.value('column[1]', 'varchar(10)') as 'Va lue'
++    from @xml.nodes('/rows/row') as r (c);
++  configs:
++    core:
++      dialect: tsql

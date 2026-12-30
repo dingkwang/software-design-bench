@@ -1,0 +1,26 @@
+diff --git a/superset/utils/excel_display.py b/superset/utils/excel_display.py
+index 226a6cda6f..ee784ab646 100644
+--- a/superset/utils/excel_display.py
++++ b/superset/utils/excel_display.py
+@@ -212,9 +212,18 @@ def attach_datasource_formats(
+         if column_formats:
+             merged["columnFormats"] = column_formats
+     if not merged.get("currencyFormats") and not merged.get("currency_formats"):
+-        currency_formats = datasource_data.get(
+-            "currency_formats"
+-        ) or datasource_data.get("currencyFormats")
++        stored = datasource_data.get("currency_formats") or datasource_data.get(
++            "currencyFormats"
++        )
++        currency_formats = dict(stored) if isinstance(stored, Mapping) else {}
++        # Datasets store the currency on each metric, not as a ready-made map
++        for metric in datasource_data.get("metrics") or []:
++            if not isinstance(metric, Mapping):
++                continue
++            name = metric.get("metric_name")
++            currency = metric.get("currency")
++            if name and isinstance(currency, Mapping) and currency.get("symbol"):
++                currency_formats[name] = dict(currency)
+         if currency_formats:
+             merged["currencyFormats"] = currency_formats
+     if "currency_code_column" not in merged:

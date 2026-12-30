@@ -1,0 +1,114 @@
+diff --git a/agent/auxiliary_client.py b/agent/auxiliary_client.py
+index ac2566dea2d..751d31c0782 100644
+--- a/agent/auxiliary_client.py
++++ b/agent/auxiliary_client.py
+@@ -28,7 +28,7 @@ from agent.local_prompt_progress import (
+     PromptReadingClock, current_prompt_reading_hook, prompt_progress, prompt_reading_hook, with_prompt_progress)
+ from agent.error_classifier import (
+     _BILLING_PATTERNS,
+-    _OVERLOADED_PATTERNS,
++    _OVERLOADED_PATTERNS, FailoverReason, classify_api_error,
+     UNSUPPORTED_PARAM_MARKERS,
+     is_reasoning_field_rejection,
+     is_reasoning_required_rejection,
+@@ -3656,9 +3656,9 @@ def _recover_provider_pool(provider: str, exc: Exception, *, failed_api_key: str
+         return _rotate(401)
+     if _is_payment_error(exc):
+         return _rotate(402)
+-    if _is_rate_limit_error(exc) and not _is_overloaded_error(exc):
+-        return _rotate(429)
+-    return False
++    # An upstream model throttle (OpenRouter-wrapped, OpenCode Go "Upstream request failed") leaves the key healthy.
++    upstream = classify_api_error(exc, provider=normalized).reason is FailoverReason.upstream_rate_limit
++    return _rotate(429) if _is_rate_limit_error(exc) and not _is_overloaded_error(exc) and not upstream else False
+ 
+ 
+ def _prepare_same_provider_retry(
+diff --git a/plugins/model-providers/opencode-zen/__init__.py b/plugins/model-providers/opencode-zen/__init__.py
+index 39f192420fd..de0b30d249e 100644
+--- a/plugins/model-providers/opencode-zen/__init__.py
++++ b/plugins/model-providers/opencode-zen/__init__.py
+@@ -43,6 +43,17 @@ def _is_glm_5_2_model(model: str | None) -> bool:
+     return any(token in m for token in ("glm-5.2", "glm-5-2", "glm-5p2"))
+ 
+ 
++def _classify_go_error(error, *, status_code, message, **_):
++    """Go answers 429 for two different walls. ``GoUsageLimitError`` is the key's plan window
++    (5-hour/weekly/monthly) and must bench the key; the built-in pipeline already does that.
++    "Upstream request failed" is one model's upstream throttle: the key still serves every other
++    model, so benching it for the 429 hour starves the rest of the pool (aux tasks on another
++    model then see "no available entries")."""
++    if status_code == 429 and "upstream request failed" in message:
++        return {"reason": "upstream_rate_limit", "should_fallback": True}
++    return None
++
++
+ class OpenCodeGoProfile(ProviderProfile):
+     """OpenCode Go - model-specific reasoning controls."""
+ 
+@@ -125,7 +136,7 @@ opencode_zen = OpenCodeZenProfile(
+ opencode_go = OpenCodeGoProfile(
+     name="opencode-go", aliases=("opencode_go", "go", "opencode-go-sub"), env_vars=("OPENCODE_GO_API_KEY",),
+     base_url="https://opencode.ai/zen/go/v1", default_headers=LazyHeaders(_ATTRIBUTION_HEADERS),
+-    default_aux_model="glm-5",
++    default_aux_model="glm-5", classify_api_error=_classify_go_error,
+     # The Go relay's upstream validates tool content as a strict string: list-type tool
+     # content (native vision embeds) 422s with ``messages.N.tool.content.str Input should
+     # be a valid string`` (Console Go, #104731) or 400s ``text is not set`` (MiMo, #47026),
+diff --git a/tests/plugins/model_providers/test_opencode_go_rate_limit_scope.py b/tests/plugins/model_providers/test_opencode_go_rate_limit_scope.py
+new file mode 100644
+index 00000000000..7cf231fc069
+--- /dev/null
++++ b/tests/plugins/model_providers/test_opencode_go_rate_limit_scope.py
+@@ -0,0 +1,51 @@
++"""OpenCode Go 429s: a plan-window wall benches the key, a per-model upstream throttle does not."""
++
++from __future__ import annotations
++
++import httpx
++import openai
++import pytest
++
++import model_tools  # registers the bundled provider profiles
++from agent import auxiliary_client as ac
++from agent.error_classifier import FailoverReason, classify_api_error
++
++_UPSTREAM = {"error": {"type": "server_error",
++                       "message": "Upstream request failed: Rate limit exceeded. Please try again later."}}
++_PLAN_WALL = {"type": "error", "error": {"type": "GoUsageLimitError", "message": "Go usage limit exceeded"},
++              "metadata": {"workspace": "wrk_mock", "limitName": "weekly"}}
++
++
++def _go_429(body: dict) -> openai.RateLimitError:
++    resp = httpx.Response(429, json=body, request=httpx.Request("POST", "https://opencode.ai/zen/go/v1/chat/completions"))
++    return openai.RateLimitError(f"Error code: 429 - {body}", response=resp, body=body)
++
++
++@pytest.mark.parametrize("body, reason", [
++    (_UPSTREAM, FailoverReason.upstream_rate_limit),
++    (_PLAN_WALL, FailoverReason.billing),  # quota wall: benches the key and rotates
++])
++def test_go_429_classification_separates_model_throttle_from_plan_wall(body, reason):
++    verdict = classify_api_error(_go_429(body), provider="opencode-go", model="mock-model")
++    assert verdict.reason == reason
++    assert verdict.should_fallback is True
++
++
++@pytest.mark.parametrize("body, benches", [(_UPSTREAM, False), (_PLAN_WALL, True)])
++def test_auxiliary_pool_recovery_keeps_key_on_model_throttle(monkeypatch, body, benches):
++    class _StubPool:
++        def __init__(self):
++            self.rotate_calls = []
++
++        def has_credentials(self):
++            return True
++
++        def mark_exhausted_and_rotate(self, **kwargs):
++            self.rotate_calls.append(kwargs)
++            return object()
++
++    pool = _StubPool()
++    monkeypatch.setattr(ac, "load_pool", lambda provider: pool)
++    monkeypatch.setattr(ac, "_evict_cached_clients", lambda provider: None)
++    assert ac._recover_provider_pool("opencode-go", _go_429(body), failed_api_key="sk-mock") is benches
++    assert len(pool.rotate_calls) == (1 if benches else 0)

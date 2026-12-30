@@ -1,0 +1,222 @@
+diff --git a/src/auto-reply/reply/session-initialization-admission.ts b/src/auto-reply/reply/session-initialization-admission.ts
+index d4fbe380142..b2e41143698 100644
+--- a/src/auto-reply/reply/session-initialization-admission.ts
++++ b/src/auto-reply/reply/session-initialization-admission.ts
+@@ -96,12 +96,13 @@ export function acknowledgeCommittedReplyInitialization(
+ export function assertReplySessionInitializationAllowed(
+   sessionKey: string,
+   entry: Parameters<typeof resolveSessionWorkStartBlock>[1],
+-  options: {
+-    providerReviewAcknowledgment: InitSessionStateParams["providerReviewAcknowledgment"];
+-  },
++  params: Pick<InitSessionStateParams, "providerReviewAcknowledgment">,
++  resetTriggered: boolean,
+ ) {
+   const error = resolveSessionWorkStartBlock(sessionKey, entry, {
+-    ...options,
++    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
++    // A typed reset ends the paused lifecycle and starts no model work for it.
++    ...(resetTriggered ? { purpose: "lifecycle-reset" as const } : {}),
+     allowPendingWorkspace: captureAgentWorkspaceReadiness(sessionKey) ? true : undefined,
+   });
+   if (error) {
+diff --git a/src/auto-reply/reply/session.ts b/src/auto-reply/reply/session.ts
+index 8c66d694b41..aeca3759dd5 100644
+--- a/src/auto-reply/reply/session.ts
++++ b/src/auto-reply/reply/session.ts
+@@ -379,9 +379,7 @@ async function initSessionStateAttemptLocked(
+   });
+   const entry = initializationSnapshot.currentEntry;
+   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
+-  assertReplySessionInitializationAllowed(sessionKey, entry, {
+-    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+-  });
++  assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
+   // Locked model selection is coupled to the current native session id. Reject before
+   // lifecycle cleanup so a reset cannot detach the durable harness binding.
+   const lockedModelSelection = isModelSelectionLocked(entry);
+diff --git a/src/config/sessions/session-work-start.ts b/src/config/sessions/session-work-start.ts
+index 84238204459..bda5eb5f047 100644
+--- a/src/config/sessions/session-work-start.ts
++++ b/src/config/sessions/session-work-start.ts
+@@ -24,8 +24,8 @@ type SessionWorkStartEntry = Pick<
+   Partial<Pick<InternalSessionEntry, "updatedAt">>;
+ 
+ type SessionWorkStartOptions = {
+-  /** Already-accepted transcript/delivery results settle without dispatching new model work. */
+-  purpose?: "accepted-result-settlement";
++  /** Already-accepted results settle, and a reset replaces the lifecycle, without new model work. */
++  purpose?: "accepted-result-settlement" | "lifecycle-reset";
+   expectedSessionId?: string;
+   /** Only workspace preparers and lifecycle cancellation may enter pending sessions. */
+   allowPendingWorkspace?: true;
+@@ -111,12 +111,12 @@ export function resolveSessionWorkStartBlock(
+       true,
+     );
+   }
+-  if (entry?.providerReview && options?.purpose !== "accepted-result-settlement") {
++  if (entry?.providerReview && !options?.purpose) {
+     try {
+       if (!options?.providerReviewAcknowledgment) {
+         return new SessionWorkStartError(
+           "provider_review",
+-          `Session "${sessionKey}" is paused as a precaution. Review the provider findings in chat before continuing.`,
++          `Session "${sessionKey}" is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).`,
+         );
+       }
+       assertProviderReviewAcknowledgment(options.providerReviewAcknowledgment, {
+diff --git a/src/gateway/chat-display-projection.test.ts b/src/gateway/chat-display-projection.test.ts
+index 10c158f8ee4..b08922c6cdd 100644
+--- a/src/gateway/chat-display-projection.test.ts
++++ b/src/gateway/chat-display-projection.test.ts
+@@ -789,7 +789,7 @@ it.each([
+   [{ errorCode: "misalignment_policy_violation" }, legacyGuidance],
+   [
+     { diagnostics: [{ type: "provider_refusal", details: { category: "misalignment" } }] },
+-    "Chat stopped as a precaution. Review the findings in chat before continuing.",
++    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+   ],
+ ] as const)("preserves guidance with empty and partial replies (%j)", (error, expected) => {
+   for (const content of [[], [text("Partial reply")]]) {
+diff --git a/src/gateway/server-methods/sessions-provider-review-reset.test.ts b/src/gateway/server-methods/sessions-provider-review-reset.test.ts
+new file mode 100644
+index 00000000000..66730df4a3f
+--- /dev/null
++++ b/src/gateway/server-methods/sessions-provider-review-reset.test.ts
+@@ -0,0 +1,66 @@
++import { afterEach, expect, it } from "vitest";
++import { captureRuntimeConfigAsyncReader } from "../../config/io.runtime.js";
++import { compareSessionProviderReview } from "../../config/sessions/provider-review-store.js";
++import type { SessionProviderReview } from "../../config/sessions/provider-review.types.js";
++import { upsertSessionEntryCore } from "../../config/sessions/session-accessor.js";
++import { createEmptyPluginRegistry } from "../../plugins/registry-empty.js";
++import { resetPluginRuntimeStateForTest, setActivePluginRegistry } from "../../plugins/runtime.js";
++import { withOpenClawTestState } from "../../test-utils/openclaw-test-state.js";
++import { performGatewaySessionReset } from "../session-reset-service.js";
++
++afterEach(() => resetPluginRuntimeStateForTest());
++
++// #210847: the reviewed native thread cannot be resumed, so acknowledgment fails.
++// The owner must still be able to reset the session to a fresh lifecycle.
++it("lets an owner reset a session paused on a provider review", async () => {
++  await withOpenClawTestState({ scenario: "minimal" }, async (state) => {
++    setActivePluginRegistry(createEmptyPluginRegistry());
++    const cfg = {
++      agents: { entries: { main: { workspace: state.workspaceDir } } },
++      session: { maintenance: { mode: "warn" as const } },
++    };
++    await state.writeConfig(cfg);
++    await captureRuntimeConfigAsyncReader()();
++    const sessionKey = "agent:main:main";
++    const target = {
++      agentId: "main",
++      sessionKey,
++      sessionId: "paused-session",
++      lifecycleRevision: "before-reset",
++    };
++    await upsertSessionEntryCore(
++      { agentId: "main", sessionKey },
++      { sessionId: target.sessionId, updatedAt: 1, lifecycleRevision: target.lifecycleRevision },
++    );
++    const review: SessionProviderReview = {
++      id: "review-1",
++      sessionId: target.sessionId,
++      runId: "refused-run",
++      provider: "openai",
++      model: "gpt-test",
++      runtimeId: "codex",
++      api: "openai-responses",
++      nativeThreadId: "reviewed-thread",
++      nativeTurnId: "failed-turn",
++      review: { explanation: "Needs review.", continuation: { message: "continue" } },
++    };
++    const paused = await compareSessionProviderReview(target, {
++      expectedReview: undefined,
++      nextReview: review,
++      assertCurrent: () => {},
++    });
++    expect(paused.providerReview?.id).toBe("review-1");
++
++    const reset = await performGatewaySessionReset({
++      key: sessionKey,
++      agentId: "main",
++      reason: "reset",
++      commandSource: "test",
++      operatorRoleActor: { kind: "system" },
++      workerPlacementContext: {},
++    });
++
++    expect(reset.ok ? undefined : reset.error.message).toBeUndefined();
++    expect(reset).toMatchObject({ ok: true });
++  });
++});
+diff --git a/src/gateway/session-reset-service.ts b/src/gateway/session-reset-service.ts
+index d96a10d652e..f4c8292d216 100644
+--- a/src/gateway/session-reset-service.ts
++++ b/src/gateway/session-reset-service.ts
+@@ -113,6 +113,10 @@ import {
+   retireSessionWorkerPlacementBeforeMutation,
+ } from "./worker-environments/session-placement-lifecycle.js";
+ 
++// Reset starts no model work, so a pending provider review does not block it; its new
++// lifecycle drops the review.
++const RESET_WORK = { allowPendingWorkspace: true, purpose: "lifecycle-reset" } as const;
++
+ export {
+   emitGatewayBeforeResetPluginHook,
+   emitGatewaySessionEndPluginHook,
+@@ -278,9 +282,7 @@ async function performPreparedGatewaySessionReset({
+       return errorShape(ErrorCodes.INVALID_REQUEST, placementError.message);
+     }
+     // Reset drains pending preparation before replacing the session.
+-    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, {
+-      allowPendingWorkspace: true,
+-    });
++    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, RESET_WORK);
+     if (archivedSessionError) {
+       return errorShape(ErrorCodes.INVALID_REQUEST, archivedSessionError);
+     }
+diff --git a/src/sessions/provider-review.ts b/src/sessions/provider-review.ts
+index 28a1a20adda..574beda8c83 100644
+--- a/src/sessions/provider-review.ts
++++ b/src/sessions/provider-review.ts
+@@ -299,7 +299,7 @@ export async function assertSessionProviderReviewWorkStart(params: {
+     }
+   } else if (entry?.providerReview) {
+     throw new Error(
+-      "This session is paused as a precaution. Review the provider findings in chat before continuing.",
++      "This session is paused as a precaution. Review the provider findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
+     );
+   }
+ }
+diff --git a/src/shared/assistant-error-format.test.ts b/src/shared/assistant-error-format.test.ts
+index 4cdd87f22af..18c5987387a 100644
+--- a/src/shared/assistant-error-format.test.ts
++++ b/src/shared/assistant-error-format.test.ts
+@@ -29,7 +29,10 @@ it("retains connection guidance without treating DNS as an error code", () => {
+ });
+ 
+ it.each([
+-  ["misalignment", "Chat stopped as a precaution. Review the findings in chat before continuing."],
++  [
++    "misalignment",
++    "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).",
++  ],
+   ["bio", "The provider refused this request (category: bio). Revise the request and try again."],
+ ])("formats %s refusal guidance", (category, expected) => {
+   const diagnostics = [{ type: "provider_refusal", details: { category } }];
+diff --git a/src/shared/assistant-error-format.ts b/src/shared/assistant-error-format.ts
+index 4a08871d07b..dafd489049e 100644
+--- a/src/shared/assistant-error-format.ts
++++ b/src/shared/assistant-error-format.ts
+@@ -44,8 +44,9 @@ const MALFORMED_STREAMING_FRAGMENT_USER_MESSAGE =
+ 
+ type ErrorPayload = Record<string, unknown>;
+ 
++// One sentence for every surface: the Control UI has Reset chat, channels have /reset.
+ const PROVIDER_PRECAUTION_NOTICE =
+-  "Chat stopped as a precaution. Review the findings in chat before continuing.";
++  "Chat stopped as a precaution. Review the findings, or reset the chat (Reset chat in the review dialog, or /reset in a chat channel).";
+ // Older transcripts retain only the error code, so this copy is a live producer too.
+ const PROVIDER_LEGACY_MISALIGNMENT_NOTICE =
+   "The provider stopped this request as a safety precaution (misalignment).";

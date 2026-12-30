@@ -1,0 +1,7 @@
+.claude
+.cursor
+.github/copilot-instructions.md
+.github/instructions
+AGENTS.md
+CLAUDE.md
+website/CLAUDE.md

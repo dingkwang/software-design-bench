@@ -1,0 +1,14 @@
+diff --git a/agent/error_classifier.py b/agent/error_classifier.py
+index 9694ae005c9..ffaa7cfd3a3 100644
+--- a/agent/error_classifier.py
++++ b/agent/error_classifier.py
+@@ -1160,6 +1160,9 @@ def _status_429(c: _Ctx) -> Verdict:
+     if any(p in c.msg for p in _OVERLOADED_PATTERNS):
+         return _V_OVERLOADED
+     # OpenRouter-wrapped upstream 429: the key is healthy — fall back, don't bench.
++    # OpenCode Go: one model's upstream throttle, the key itself is healthy.
++    if c.provider_slug == "opencode-go" and "upstream request failed" in c.msg:
++        return _v(_R.upstream_rate_limit, should_fallback=True)
+     if _is_openrouter_upstream_error(c.body, c.provider_slug):
+         upstream = _extract_upstream_provider_name(c.body)
+         ctx = {"upstream_provider": upstream} if upstream else {}

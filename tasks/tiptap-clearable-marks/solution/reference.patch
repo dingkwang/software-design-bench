@@ -1,0 +1,96 @@
+diff --git a/packages/core/src/ExtensionManager.ts b/packages/core/src/ExtensionManager.ts
+index 41fe93db50..0ca4791e61 100644
+--- a/packages/core/src/ExtensionManager.ts
++++ b/packages/core/src/ExtensionManager.ts
+@@ -47,6 +47,8 @@ export class ExtensionManager {
+ 
+   splittableMarks: string[] = []
+ 
++  nonClearableMarks: string[] = []
++
+   constructor(extensions: Extensions, editor: Editor) {
+     this.editor = editor
+     this.baseExtensions = extensions
+@@ -464,6 +466,15 @@ export class ExtensionManager {
+         if (keepOnSplit) {
+           this.splittableMarks.push(extension.name)
+         }
++
++        const clearable =
++          callOrReturn(
++            getExtensionField<MarkConfig['clearable']>(extension, 'clearable', context),
++          ) ?? true
++
++        if (!clearable) {
++          this.nonClearableMarks.push(extension.name)
++        }
+       }
+ 
+       const onBeforeCreate = getExtensionField<AnyConfig['onBeforeCreate']>(
+diff --git a/packages/core/src/Mark.ts b/packages/core/src/Mark.ts
+index be2fc93141..cf4a78f2f6 100644
+--- a/packages/core/src/Mark.ts
++++ b/packages/core/src/Mark.ts
+@@ -30,6 +30,13 @@ export interface MarkConfig<Options = any, Storage = any> extends ExtendableConf
+    */
+   keepOnSplit?: boolean | (() => boolean)
+ 
++  /**
++   * Whether this mark is removed by `unsetAllMarks`.
++   * Set to `false` for semantic marks (comments, suggestions) that should survive "clear formatting".
++   * @default true
++   */
++  clearable?: boolean | (() => boolean)
++
+   /**
+    * Inclusive
+    */
+diff --git a/packages/core/src/commands/unsetAllMarks.ts b/packages/core/src/commands/unsetAllMarks.ts
+index 91a28962ed..4e3ce9a16c 100644
+--- a/packages/core/src/commands/unsetAllMarks.ts
++++ b/packages/core/src/commands/unsetAllMarks.ts
+@@ -4,17 +4,21 @@ declare module '@tiptap/core' {
+   interface Commands<ReturnType> {
+     unsetAllMarks: {
+       /**
+-       * Remove all marks in the current selection.
++       * Remove all clearable marks in the current selection.
++       * Marks with `clearable: false` are preserved
++       * @param options.ignoreClearable If true, removes all marks regardless of `clearable` setting. Defaults to `false`.
+        * @example editor.commands.unsetAllMarks()
++       * @example editor.commands.unsetAllMarks({ ignoreClearable: true })
+        */
+-      unsetAllMarks: () => ReturnType
++      unsetAllMarks: (options?: { ignoreClearable?: boolean }) => ReturnType
+     }
+   }
+ }
+ 
+ export const unsetAllMarks: RawCommands['unsetAllMarks'] =
+-  () =>
+-  ({ tr, dispatch }) => {
++  (options = {}) =>
++  ({ tr, dispatch, editor }) => {
++    const { ignoreClearable = false } = options
+     const { selection } = tr
+     const { empty, ranges } = selection
+ 
+@@ -22,9 +26,17 @@ export const unsetAllMarks: RawCommands['unsetAllMarks'] =
+       return true
+     }
+ 
++    const { nonClearableMarks } = editor.extensionManager
++
+     if (dispatch) {
++      const clearableMarkTypes = Object.values(editor.schema.marks).filter(
++        markType => ignoreClearable || !nonClearableMarks.includes(markType.name),
++      )
++
+       ranges.forEach(range => {
+-        tr.removeMark(range.$from.pos, range.$to.pos)
++        for (const markType of clearableMarkTypes) {
++          tr.removeMark(range.$from.pos, range.$to.pos, markType)
++        }
+       })
+     }
+ 

@@ -1,0 +1,53 @@
+diff --git a/dspy/retrievers/__init__.py b/dspy/retrievers/__init__.py
+index ffaf603b..89339ca0 100644
+--- a/dspy/retrievers/__init__.py
++++ b/dspy/retrievers/__init__.py
+@@ -1,4 +1,4 @@
+-from dspy.retrievers.embeddings import Embeddings
++from dspy.retrievers.embeddings import Embeddings, EmbeddingsWithScores
+ from dspy.retrievers.retrieve import Retrieve
+ 
+-__all__ = ["Embeddings", "Retrieve"]
++__all__ = ["Embeddings", "EmbeddingsWithScores", "Retrieve"]
+diff --git a/dspy/retrievers/embeddings.py b/dspy/retrievers/embeddings.py
+index 94bbc589..07130c8a 100644
+--- a/dspy/retrievers/embeddings.py
++++ b/dspy/retrievers/embeddings.py
+@@ -214,3 +214,37 @@ class Embeddings:
+         instance.search_fn = Unbatchify(instance._batch_forward)
+         instance.load(path, embedder)
+         return instance
++
++
++class EmbeddingsWithScores(Embeddings):
++    """An embeddings retriever that also returns semantic similarity scores.
++
++    This retriever behaves like :class:`Embeddings`, but its predictions include
++    a ``scores`` field. Each score is the dot product between the query and the
++    corresponding passage embedding. When ``normalize=True`` (the default),
++    this is cosine similarity.
++    """
++
++    def forward(self, query: str):
++        import dspy
++
++        passages, indices, scores = self.search_fn(query)
++        return dspy.Prediction(passages=passages, indices=indices, scores=scores)
++
++    def _rerank_and_predict(self, q_embeds: np.ndarray, candidate_indices: np.ndarray):
++        candidate_embeddings = self.corpus_embeddings[candidate_indices]
++        scores = np.einsum("qd,qkd->qk", q_embeds, candidate_embeddings)
++
++        top_k_indices = np.argsort(-scores, axis=1)[:, : self.k]
++        row_indices = np.arange(len(q_embeds))[:, None]
++        top_indices = candidate_indices[row_indices, top_k_indices]
++        top_scores = scores[row_indices, top_k_indices]
++
++        return [
++            (
++                [self.corpus[idx] for idx in indices],
++                list(indices),
++                [float(score) for score in query_scores],
++            )
++            for indices, query_scores in zip(top_indices, top_scores, strict=True)
++        ]

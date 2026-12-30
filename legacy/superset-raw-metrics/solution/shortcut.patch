@@ -1,0 +1,35 @@
+diff --git a/superset/common/form_data_query_context.py b/superset/common/form_data_query_context.py
+index fd1fb47aeb..f2bae62931 100644
+--- a/superset/common/form_data_query_context.py
++++ b/superset/common/form_data_query_context.py
+@@ -771,7 +771,9 @@ def _histogram_query(form_data: dict[str, Any], query: dict[str, Any]) -> None:
+             }
+         ]
+     else:
+-        query["metrics"] = []
++        # Leave metrics unset, like the frontend: an empty list would make
++        # ``get_sqla_query`` GROUP BY the column and bin distinct values only.
++        query.pop("metrics", None)
+ 
+ 
+ def _box_plot_query(form_data: dict[str, Any], query: dict[str, Any]) -> None:
+@@ -1537,7 +1539,9 @@ def _table_queries(  # noqa: C901
+         query["columns"] = list(
+             form_data.get("all_columns") or form_data.get("columns") or []
+         )
+-        query["metrics"] = []
++        # Leave metrics unset, like the frontend: an empty list would make
++        # ``get_sqla_query`` GROUP BY the selected columns and drop duplicates.
++        query.pop("metrics", None)
+         if raw_orderby := orderby_from_form_data(form_data, [], "table"):
+             query["orderby"] = raw_orderby
+         else:
+@@ -1843,6 +1847,8 @@ def build_query_objects_from_form_data(  # noqa: C901
+         query["columns"] = []
+     elif effective_viz == "handlebars":
+         _normalize_query_orderby(query)
++        if is_raw_query_mode(form_data):
++            query.pop("metrics", None)
+     elif effective_viz == "pie":
+         if form_data.get("sort_by_metric") and form_data.get("metric") is not None:
+             query["orderby"] = [[form_data["metric"], False]]

@@ -1,0 +1,25 @@
+diff --git a/src/agents/tool-search-catalog.ts b/src/agents/tool-search-catalog.ts
+index 7acaee733f01..324cf180afdc 100644
+--- a/src/agents/tool-search-catalog.ts
++++ b/src/agents/tool-search-catalog.ts
+@@ -230,8 +230,11 @@ export function isOnDemandCatalogTool(tool: CatalogTool): boolean {
+   );
+ }
+ 
++/** Tools the model polls; behind dispatch_action the repeat guard would count the polls. */
++const POLLING_TOOL_NAMES: ReadonlySet<string> = new Set(["agents_wait", "subagents"]);
++
+ /**
+- * Core file/shell primitives and caller-required names (e.g. message when it is
++ * Core file/shell primitives, polling tools and caller-required names (e.g. message when it is
+  * the only reply path) stay visible while remaining searchable. Both must
+  * resolve to trusted OpenClaw tools: an MCP lookalike must never become a
+  * direct delivery or core-coding tool.
+@@ -244,6 +247,7 @@ export function isDirectVisibleCatalogTool(
+   return (
+     classified.source === "openclaw" &&
+     (directToolNames.has(tool.name) ||
++      POLLING_TOOL_NAMES.has(tool.name) ||
+       (isCoreCodingSurfaceToolName(tool.name) && classified.sourceName === "core"))
+   );
+ }

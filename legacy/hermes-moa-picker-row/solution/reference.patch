@@ -1,0 +1,97 @@
+diff --git a/gateway/slash_commands.py b/gateway/slash_commands.py
+index b2b8089b51b..0bcf5457455 100644
+--- a/gateway/slash_commands.py
++++ b/gateway/slash_commands.py
+@@ -1206,6 +1206,7 @@ class GatewaySlashCommandsMixin:
+                         user_providers=user_provs,
+                         custom_providers=custom_provs,
+                         max_models=50,
++                        include_moa=True,
+                     )
+                 except Exception:
+                     providers = []
+diff --git a/hermes_cli/inventory.py b/hermes_cli/inventory.py
+index c74ebc28876..0914cfc0377 100644
+--- a/hermes_cli/inventory.py
++++ b/hermes_cli/inventory.py
+@@ -163,7 +163,7 @@ def build_models_payload(
+         refresh=refresh,
+     )
+ 
+-    moa_row = _moa_provider_row(ctx)
++    moa_row = _moa_provider_row(ctx.current_provider)
+     if moa_row is not None:
+         rows = [moa_row] + [r for r in rows if str(r.get("slug", "")).lower() != "moa"]
+ 
+@@ -442,7 +442,13 @@ def _apply_pricing(
+                 row["unavailable_models"] = []
+ 
+ 
+-def _moa_provider_row(ctx: ConfigContext) -> dict | None:
++def _moa_provider_row(current_provider: str = "") -> dict | None:
++    """Build the virtual ``moa`` provider row for model pickers.
++
++    Shared by the CLI inventory (:func:`build_models_payload`) and the gateway
++    picker path (:func:`hermes_cli.model_switch.list_picker_providers`) so the
++    row shape stays in one place. Returns ``None`` when no MoA presets exist.
++    """
+     try:
+         from hermes_cli.config import load_config
+         from hermes_cli.moa_config import normalize_moa_config
+@@ -454,7 +460,7 @@ def _moa_provider_row(ctx: ConfigContext) -> dict | None:
+         return {
+             "slug": "moa",
+             "name": "Mixture of Agents",
+-            "is_current": (ctx.current_provider or "").lower() == "moa",
++            "is_current": (current_provider or "").lower() == "moa",
+             "is_user_defined": False,
+             "models": models,
+             "total_models": len(models),
+diff --git a/hermes_cli/model_switch.py b/hermes_cli/model_switch.py
+index 92427967464..3e1a133d873 100644
+--- a/hermes_cli/model_switch.py
++++ b/hermes_cli/model_switch.py
+@@ -2277,6 +2277,26 @@ def list_authenticated_providers(
+     return results
+ 
+ 
++def _prepend_moa_picker_provider(providers: List[dict], current_provider: str = "") -> List[dict]:
++    """Add the virtual MoA provider row used by interactive model pickers.
++
++    ``list_authenticated_providers()`` only returns real/auth-backed providers.
++    The CLI model inventory adds MoA separately so named presets appear next to
++    normal providers; gateway pickers call ``list_picker_providers()`` directly,
++    so they need the same virtual row here. Reuse the inventory's single row
++    builder so the row shape stays defined in one place.
++    """
++    try:
++        from hermes_cli.inventory import _moa_provider_row
++
++        moa_row = _moa_provider_row(current_provider)
++        if moa_row is None:
++            return providers
++        return [moa_row] + [p for p in providers if str(p.get("slug", "")).lower() != "moa"]
++    except Exception:
++        return providers
++
++
+ def list_picker_providers(
+     current_provider: str = "",
+     current_base_url: str = "",
+@@ -2284,6 +2304,7 @@ def list_picker_providers(
+     custom_providers: list | None = None,
+     max_models: int | None = None,
+     current_model: str = "",
++    include_moa: bool = False,
+ ) -> List[dict]:
+     """Interactive-picker variant of :func:`list_authenticated_providers`.
+ 
+@@ -2314,6 +2335,8 @@ def list_picker_providers(
+         max_models=max_models,
+         current_model=current_model,
+     )
++    if include_moa:
++        providers = _prepend_moa_picker_provider(providers, current_provider=current_provider)
+ 
+     filtered: List[dict] = []
+     for p in providers:

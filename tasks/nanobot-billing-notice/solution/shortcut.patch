@@ -1,0 +1,114 @@
+diff --git a/nanobot/agent/runner.py b/nanobot/agent/runner.py
+index cb70116b..22cd689c 100644
+--- a/nanobot/agent/runner.py
++++ b/nanobot/agent/runner.py
+@@ -53,6 +53,11 @@ from nanobot.utils.runtime import (
+ )
+ 
+ _DEFAULT_ERROR_MESSAGE = "Sorry, I encountered an error calling the AI model."
++_ARREARAGE_ERROR_MESSAGE = (
++    "Your AI provider account appears to be out of credit or over its quota "
++    "(billing error / api-key in arrearage). Please check the account balance "
++    "and billing settings for your API key, then try again after topping up."
++)
+ _PERSISTED_MODEL_ERROR_PLACEHOLDER = "[Assistant reply unavailable due to model error.]"
+ _MAX_EMPTY_RETRIES = 2
+ _MAX_LENGTH_RECOVERIES = 3
+@@ -504,7 +509,13 @@ class AgentRunner:
+                 continue
+ 
+             if response.finish_reason == "error":
+-                final_content = clean or spec.error_message or _DEFAULT_ERROR_MESSAGE
++                if LLMProvider.is_arrearage_response(response):
++                    # Billing / quota exhaustion (api-key in arrearage): show a
++                    # dedicated warning instead of the raw provider dump or the
++                    # configured generic error message.
++                    final_content = _ARREARAGE_ERROR_MESSAGE
++                else:
++                    final_content = clean or spec.error_message or _DEFAULT_ERROR_MESSAGE
+                 stop_reason = "error"
+                 error = final_content
+                 self._append_model_error_placeholder(messages)
+diff --git a/nanobot/providers/base.py b/nanobot/providers/base.py
+index 8bac5d4b..dd723b46 100644
+--- a/nanobot/providers/base.py
++++ b/nanobot/providers/base.py
+@@ -161,6 +161,39 @@ class LLMProvider(ABC):
+         "concurrency limit",
+         "速率限制",
+     )
++    # Semantic tokens / text markers that identify api-key arrearage (billing /
++    # quota exhaustion) errors that will not clear on retry.
++    _ARREARAGE_ERROR_TOKENS = frozenset({
++        "insufficient_quota",
++        "quota_exceeded",
++        "quota_exhausted",
++        "billing_hard_limit_reached",
++        "insufficient_balance",
++        "credit_balance_too_low",
++        "billing_not_active",
++        "payment_required",
++    })
++    _ARREARAGE_TEXT_MARKERS = (
++        "insufficient_quota",
++        "insufficient quota",
++        "quota exceeded",
++        "quota exhausted",
++        "exceeded your current quota",
++        "billing hard limit",
++        "billing_hard_limit_reached",
++        "billing not active",
++        "insufficient balance",
++        "insufficient_balance",
++        "credit balance too low",
++        "payment required",
++        "payment_required",
++        "out of credits",
++        "out of quota",
++        "account is in arrears",
++        "余额不足",
++        "账户欠费",
++        "欠费",
++    )
+ 
+     _SENTINEL = object()
+ 
+@@ -370,6 +403,38 @@ class LLMProvider(ABC):
+         # Unknown 429 defaults to WAIT+retry.
+         return True
+ 
++    @classmethod
++    def is_arrearage_response(cls, response: LLMResponse) -> bool:
++        """Detect API-key arrearage, quota, or billing errors that won't clear on retry.
++
++        Returns True for HTTP 402 status, billing semantic tokens
++        (e.g. ``insufficient_quota``), or matching text markers in the
++        response content. Rate limits (plain 429), timeouts, connection
++        failures, server errors, and successful responses are not arrearage.
++        """
++        if response.finish_reason != "error":
++            return False
++
++        if response.error_status_code is not None and int(response.error_status_code) == 402:
++            return True
++
++        kind = (response.error_kind or "").strip().lower()
++        if kind in cls._TRANSIENT_ERROR_KINDS:
++            return False
++
++        semantic_tokens = {
++            token for token in (
++                cls._normalize_error_token(response.error_type),
++                cls._normalize_error_token(response.error_code),
++            )
++            if token is not None
++        }
++        if any(token in cls._ARREARAGE_ERROR_TOKENS for token in semantic_tokens):
++            return True
++
++        content = (response.content or "").lower()
++        return any(marker in content for marker in cls._ARREARAGE_TEXT_MARKERS)
++
+     @staticmethod
+     def _enforce_role_alternation(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+         """Merge consecutive same-role messages and drop trailing assistant messages.

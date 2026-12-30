@@ -1,0 +1,11 @@
+.github/pr-screenshots
+AGENTS.md
+acp_registry/icon.svg
+apps
+assets
+docker/SOUL.md
+gateway/assets/telegram-botfather-threads-settings.jpg
+infographic
+optional-skills
+plugins/hermes-achievements/docs/assets
+website

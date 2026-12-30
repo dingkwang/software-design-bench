@@ -1,0 +1,121 @@
+diff --git a/nicegui/elements/aggrid/aggrid.js b/nicegui/elements/aggrid/aggrid.js
+index 307580b..dae239e 100644
+--- a/nicegui/elements/aggrid/aggrid.js
++++ b/nicegui/elements/aggrid/aggrid.js
+@@ -1,6 +1,8 @@
+ import * as AgGrid from "nicegui-aggrid";
+ import { convertDynamicProperties } from "../../static/utils/dynamic_properties.js";
+ 
++const ROW_DATA_KEYS = new Set(["rowData", "pinnedTopRowData", "pinnedBottomRowData"]);
++
+ export default {
+   template: "<div></div>",
+   mounted() {
+@@ -35,7 +37,7 @@ export default {
+           this.gridOptions.columnDefs[column].cellRenderer = (params) => (params.value ? params.value : "");
+         }
+       }
+-      convertDynamicProperties(this.gridOptions, true);
++      convertDynamicProperties(this.gridOptions, true, ROW_DATA_KEYS);
+ 
+       const originalOnGridReady = this.gridOptions.onGridReady;
+       this.gridOptions.onGridReady = (params) => {
+@@ -50,11 +52,11 @@ export default {
+       this.api.addGlobalListener(this.handle_event);
+     },
+     run_grid_method(name, ...args) {
+-      convertDynamicProperties(args, true);
++      convertDynamicProperties(args, true, ROW_DATA_KEYS);
+       return runMethod(this.api, name, args);
+     },
+     run_row_method(row_id, name, ...args) {
+-      convertDynamicProperties(args, true);
++      convertDynamicProperties(args, true, ROW_DATA_KEYS);
+       const node = this.api.getRowNode(row_id);
+       if (node === undefined) {
+         logAndEmit("error", `Row "${row_id}" not found.`);
+diff --git a/nicegui/elements/echart/echart.js b/nicegui/elements/echart/echart.js
+index f9ff871..28aa23a 100644
+--- a/nicegui/elements/echart/echart.js
++++ b/nicegui/elements/echart/echart.js
+@@ -1,6 +1,8 @@
+ import { echarts, loadEchartsGL } from "nicegui-echart";
+ import { convertDynamicProperties } from "../../static/utils/dynamic_properties.js";
+ 
++const DATASET_KEYS = new Set(["source"]);
++
+ export default {
+   template: "<div></div>",
+   async mounted() {
+@@ -94,7 +96,7 @@ export default {
+         setTimeout(this.update_chart, 10);
+         return;
+       }
+-      convertDynamicProperties(this.options, true);
++      convertDynamicProperties(this.options, true, DATASET_KEYS);
+       this.chart.setOption(this.options, {
+         notMerge: this.chart.getOption()?.series?.length != this.options.series?.length,
+       });
+diff --git a/nicegui/static/utils/dynamic_properties.js b/nicegui/static/utils/dynamic_properties.js
+index c13f955..2536a0b 100644
+--- a/nicegui/static/utils/dynamic_properties.js
++++ b/nicegui/static/utils/dynamic_properties.js
+@@ -1,29 +1,29 @@
+-export function convertDynamicProperties(obj, recursive) {
+-  if (typeof obj !== "object" || obj === null) {
+-    return;
+-  }
+-  if (Array.isArray(obj)) {
+-    if (recursive) {
+-      obj.forEach((v) => convertDynamicProperties(v, true));
+-    }
+-    return;
+-  }
+-  for (const [attr, value] of Object.entries(obj)) {
+-    if (attr.startsWith(":")) {
+-      try {
+-        try {
+-          obj[attr.slice(1)] = new Function(`return (${value})`)();
+-        } catch (e) {
+-          obj[attr.slice(1)] = eval(value);
+-        }
+-        delete obj[attr];
+-      } catch (e) {
+-        console.error(`Error while converting ${attr} attribute to function:`, e);
+-      }
+-    } else {
+-      if (recursive) {
+-        convertDynamicProperties(value, true);
+-      }
+-    }
+-  }
+-}
++export function convertDynamicProperties(obj, recursive, skipKeys = new Set()) {
++  if (typeof obj !== "object" || obj === null) {
++    return;
++  }
++  if (Array.isArray(obj)) {
++    if (recursive) {
++      obj.forEach((v) => convertDynamicProperties(v, true, skipKeys));
++    }
++    return;
++  }
++  for (const [attr, value] of Object.entries(obj)) {
++    if (attr.startsWith(":")) {
++      try {
++        try {
++          obj[attr.slice(1)] = new Function(`return (${value})`)();
++        } catch (e) {
++          obj[attr.slice(1)] = eval(value);
++        }
++        delete obj[attr];
++      } catch (e) {
++        console.error(`Error while converting ${attr} attribute to function:`, e);
++      }
++    } else {
++      if (recursive && !skipKeys.has(attr)) {
++        convertDynamicProperties(value, true, skipKeys);
++      }
++    }
++  }
++}

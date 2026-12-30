@@ -1,0 +1,7 @@
+.github/copilot-instructions.md
+AGENTS.md
+CLAUDE.md
+docs/_static/CLAUDE.md
+frontend/AGENTS.md
+marimo/AGENTS.md
+packages/llm-info/skills

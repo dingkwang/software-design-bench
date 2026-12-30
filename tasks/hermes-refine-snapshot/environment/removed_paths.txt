@@ -1,0 +1,9 @@
+AGENTS.md
+SOUL.md
+apps
+assets
+docker/SOUL.md
+gateway/assets/telegram-botfather-threads-settings.jpg
+optional-skills
+plugins/hermes-achievements/docs
+website

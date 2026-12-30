@@ -1,0 +1,15 @@
+CLAUDE.md
+nanobot/skills/clawhub
+nanobot/skills/cron
+nanobot/skills/github
+nanobot/skills/image-generation
+nanobot/skills/long-goal
+nanobot/skills/memory
+nanobot/skills/my/SKILL.md
+nanobot/skills/skill-creator/SKILL.md
+nanobot/skills/summarize
+nanobot/skills/tmux/SKILL.md
+nanobot/skills/update-setup
+nanobot/skills/weather
+nanobot/templates/AGENTS.md
+nanobot/templates/SOUL.md

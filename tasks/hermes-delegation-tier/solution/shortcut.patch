@@ -1,0 +1,26 @@
+diff --git a/tools/delegate_tool_routes.py b/tools/delegate_tool_routes.py
+index ed0f69cbcaf..6842405f9e1 100644
+--- a/tools/delegate_tool_routes.py
++++ b/tools/delegate_tool_routes.py
+@@ -260,10 +260,10 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
+     """One :class:`TaskRoute` per task from the active provider, or ``([], error)``. Identical
+     routes resolve credentials once per call (the default provider resolves exactly once, as
+     before the seam)."""
+-    from agent.delegation_registry import DEFAULT_BACKEND
++    from agent.delegation_registry import DefaultDelegationProvider
+     provider = _active_provider(config)
+     declared = _declared_parameters(provider, config)
+-    from_backend = provider.name != DEFAULT_BACKEND
++    from_backend = not isinstance(provider, DefaultDelegationProvider)
+     cache: dict[str, TaskRoute] = {}
+     routes: list[TaskRoute] = []
+     try:
+@@ -274,7 +274,7 @@ def resolve_task_routes(task_list: list[dict[str, Any]], config: Mapping[str, An
+             else:
+                 route.pop("service_tier", None)  # not a delegation-section key: the default route stays today's
+             resolved = _route_to_task_route(route, parent_agent, cache)
+-            routes.append(replace(resolved, reported=True) if from_backend else resolved)
++            routes.append(replace(resolved, reported=bool(resolved.label)) if from_backend else resolved)
+     except ValueError as exc:  # DelegationRouteError, the credential resolver's and the tier check's refusals
+         return [], str(exc)
+     return routes, None

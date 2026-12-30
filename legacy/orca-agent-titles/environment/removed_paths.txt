@@ -1,0 +1,4 @@
+AGENTS.md
+CLAUDE.md
+skills
+tests/e2e/AGENTS.md

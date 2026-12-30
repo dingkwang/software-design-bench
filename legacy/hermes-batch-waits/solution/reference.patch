@@ -1,0 +1,143 @@
+diff --git a/gateway/platforms/base.py b/gateway/platforms/base.py
+index 1968ec0e28a..dcf757fe2cc 100644
+--- a/gateway/platforms/base.py
++++ b/gateway/platforms/base.py
+@@ -5,6 +5,7 @@ import contextlib
+ import inspect
+ import ipaddress
+ import logging
++import math
+ import os
+ import random
+ import re
+@@ -2383,6 +2384,35 @@ class BasePlatformAdapter(ABC):
+     _SPLIT_THRESHOLD: int = 4000
+     _text_batch_delay_seconds: float = 0.0
+     _text_batch_split_delay_seconds: float = 0.0
++    # Shared cadence for adapters that batch: a quiet period long enough to merge a client-side
++    # split (Telegram's measured envelope), short enough that a single short message is not
++    # visibly delayed (#44883). Ceilings bound a misconfigured value fed to asyncio.sleep().
++    _TEXT_BATCH_DEFAULT_DELAY_S: float = 0.3
++    _TEXT_BATCH_MAX_DELAY_S: float = 2.0
++    _TEXT_BATCH_DEFAULT_SPLIT_DELAY_S: float = 1.0
++    _TEXT_BATCH_MAX_SPLIT_DELAY_S: float = 4.0
++
++    def _coerce_float_extra(self, key: str, default: float, *, min_value: float = 0.0, max_value: Optional[float] = None) -> float:
++        """Float from ``config.extra``; NaN/Inf/negative/unparseable → ``default``; clamped to ``[min_value, max_value]``."""
++        extra = getattr(self.config, "extra", None) or {}
++        try:  # float(None) → TypeError → default
++            parsed = float(extra.get(key))
++        except (TypeError, ValueError):
++            parsed = float(default)
++        if not math.isfinite(parsed) or parsed < 0:
++            parsed = float(default)
++        parsed = max(parsed, min_value)
++        if max_value is not None:
++            parsed = min(parsed, max_value)
++        return parsed
++
++    def _configure_text_batch_delays(self) -> None:
++        """Read ``text_batch_delay_seconds`` / ``text_batch_split_delay_seconds`` from ``config.extra`` at the shared cadence."""
++        self._text_batch_delay_seconds = self._coerce_float_extra(
++            "text_batch_delay_seconds", self._TEXT_BATCH_DEFAULT_DELAY_S, max_value=self._TEXT_BATCH_MAX_DELAY_S)
++        self._text_batch_split_delay_seconds = self._coerce_float_extra(
++            "text_batch_split_delay_seconds", self._TEXT_BATCH_DEFAULT_SPLIT_DELAY_S,
++            min_value=self._text_batch_delay_seconds, max_value=self._TEXT_BATCH_MAX_SPLIT_DELAY_S)
+ 
+     def _event_session_key(self, event: "MessageEvent") -> str:
+         """Adapter-level session key for ``event``, profile-namespaced like the agent run."""
+diff --git a/gateway/platforms/weixin.py b/gateway/platforms/weixin.py
+index c338b14d0de..260981f0d03 100644
+--- a/gateway/platforms/weixin.py
++++ b/gateway/platforms/weixin.py
+@@ -725,24 +725,13 @@ class WeixinAdapter(OwnAccessPolicyMixin, BasePlatformAdapter):
+         self._group_allow_from = self._coerce_list(_wx_secret("WEIXIN_GROUP_ALLOWED_USERS", "") if group_allow_from is None else group_allow_from)
+         self._split_multiline_messages = _coerce_bool(_extra_or_secret(extra, "split_multiline_messages", ""), default=False)
+         # Text debounce batching (Telegram pattern): iLink delivers messages individually, so rapid bursts would each
+-        # trigger a separate agent run. 3s / 5s (after a ~2048-char split chunk) suit iLink's cadence.
+-        self._text_batch_delay_seconds = self._coerce_float_extra("text_batch_delay_seconds", 3.0)
+-        self._text_batch_split_delay_seconds = self._coerce_float_extra("text_batch_split_delay_seconds", 5.0)
++        # trigger a separate agent run. Telegram cadence and ceilings (#44883); ``0`` dispatches immediately.
++        self._configure_text_batch_delays()
+         persisted = load_weixin_account(hermes_home, self._account_id) if self._account_id and not self._token else None
+         if persisted:
+             self._token = str(persisted.get("token") or "").strip()
+             self._base_url = str(persisted.get("base_url") or self._base_url).strip().rstrip("/")
+ 
+-    def _coerce_float_extra(self, key: str, default: float) -> float:
+-        """Float from ``config.extra``; fed to ``asyncio.sleep()``, so NaN/Inf/negative/unparseable → default."""
+-        import math
+-        value = (self.config.extra or {}).get(key)
+-        try:
+-            parsed = float(value) if value is not None else float(default)
+-        except (TypeError, ValueError):
+-            return float(default)
+-        return parsed if math.isfinite(parsed) and parsed >= 0 else float(default)
+-
+     @staticmethod
+     def _coerce_list(value: Any) -> List[str]:
+         if value is None:
+diff --git a/plugins/platforms/telegram/adapter.py b/plugins/platforms/telegram/adapter.py
+index e00201994a8..2c14d192941 100644
+--- a/plugins/platforms/telegram/adapter.py
++++ b/plugins/platforms/telegram/adapter.py
+@@ -502,9 +502,11 @@ class TelegramAdapter(BasePlatformAdapter):
+         # Aggregate client-side splits of long messages into one MessageEvent; bounds are conservative
+         # for Telegram's ~1 edit/s flood envelope.
+         self._text_batch_delay_seconds = self._env_float_clamped(
+-            "HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS", 0.3, min_value=0.08, max_value=2.0)
++            "HERMES_TELEGRAM_TEXT_BATCH_DELAY_SECONDS", self._TEXT_BATCH_DEFAULT_DELAY_S,
++            min_value=0.08, max_value=self._TEXT_BATCH_MAX_DELAY_S)
+         self._text_batch_split_delay_seconds = self._env_float_clamped(
+-            "HERMES_TELEGRAM_TEXT_BATCH_SPLIT_DELAY_SECONDS", 1.0, min_value=self._text_batch_delay_seconds, max_value=4.0)
++            "HERMES_TELEGRAM_TEXT_BATCH_SPLIT_DELAY_SECONDS", self._TEXT_BATCH_DEFAULT_SPLIT_DELAY_S,
++            min_value=self._text_batch_delay_seconds, max_value=self._TEXT_BATCH_MAX_SPLIT_DELAY_S)
+         self._drop_delayed_deliveries = False
+         # Held across disconnect: PTB advances the offset before our drop-guard runs, so Telegram won't
+         # redeliver — dropping is permanent loss (see _hold_inbound_event).
+@@ -1246,21 +1248,6 @@ class TelegramAdapter(BasePlatformAdapter):
+             return default
+         return bool(value)
+ 
+-    def _coerce_float_extra(
+-        self, key: str, default: float, *, min_value: Optional[float] = None, max_value: Optional[float] = None) -> float:
+-        value = self.config.extra.get(key) if getattr(self.config, "extra", None) else None
+-        if value is None:
+-            return default
+-        try:
+-            parsed = float(value)
+-        except (TypeError, ValueError):
+-            return default
+-        if min_value is not None:
+-            parsed = max(parsed, min_value)
+-        if max_value is not None:
+-            parsed = min(parsed, max_value)
+-        return parsed
+-
+     def _link_preview_kwargs(self) -> Dict[str, Any]:
+         if not getattr(self, "_disable_link_previews", False):
+             return {}
+diff --git a/plugins/platforms/whatsapp/adapter.py b/plugins/platforms/whatsapp/adapter.py
+index 2e729fd29ba..add70f4d671 100644
+--- a/plugins/platforms/whatsapp/adapter.py
++++ b/plugins/platforms/whatsapp/adapter.py
+@@ -288,17 +288,8 @@ class WhatsAppAdapter(WhatsAppBehaviorMixin, BasePlatformAdapter):
+         # Set by disconnect() before SIGTERMing so _check_managed_bridge_exit() can tell an intentional exit (-15/-2/0) from a crash.
+         self._shutting_down = False
+         # Text debounce batching: rapid bursts (forwards, paste-splits) would otherwise each trigger a separate agent turn.
+-        self._text_batch_delay_seconds = self._coerce_float_extra("text_batch_delay_seconds", 5.0)
+-        self._text_batch_split_delay_seconds = self._coerce_float_extra("text_batch_split_delay_seconds", 10.0)
+-
+-    def _coerce_float_extra(self, key: str, default: float) -> float:
+-        """Read a float from ``config.extra``; NaN/Inf/negative/unparseable → ``default`` (fed to asyncio.sleep)."""
+-        import math
+-        try:  # float(None) → TypeError → default
+-            parsed = float(self.config.extra.get(key) if getattr(self.config, "extra", None) else None)
+-        except (TypeError, ValueError):
+-            return float(default)
+-        return parsed if math.isfinite(parsed) and parsed >= 0 else float(default)
++        # Telegram cadence and ceilings (#44883); ``0`` dispatches each message immediately.
++        self._configure_text_batch_delays()
+ 
+     def _bridge_url(self, path: str) -> str:
+         return f"http://127.0.0.1:{self._bridge_port}/{path}"

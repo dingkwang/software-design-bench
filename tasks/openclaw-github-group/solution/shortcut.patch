@@ -1,0 +1,12 @@
+diff --git a/src/agents/core-tool-facts.ts b/src/agents/core-tool-facts.ts
+index 5d5c1b70521e..f5287473a5be 100644
+--- a/src/agents/core-tool-facts.ts
++++ b/src/agents/core-tool-facts.ts
+@@ -274,6 +274,7 @@ function buildCoreToolGroupMap() {
+   );
+   return {
+     "group:openclaw": openclawTools,
++    "group:github": ["github_identity_status", "github_publish"],
+     ...Object.fromEntries(sectionToolMap.entries()),
+   };
+ }

@@ -1,0 +1,249 @@
+diff --git a/docs/web/control-ui/chat.md b/docs/web/control-ui/chat.md
+index 5c551f1cde003..d66916c9f7300 100644
+--- a/docs/web/control-ui/chat.md
++++ b/docs/web/control-ui/chat.md
+@@ -31,6 +31,20 @@ before the session can continue. Queued messages stay held; review and retry eac
+ message separately after continuation is accepted. A session stopped without
+ reviewable findings cannot continue.
+ 
++If acknowledging the findings keeps pausing the session again, reset the
++session instead of continuing it. This also works for the main session
++(`agent:main:main`). Reset keeps the session id and its history, starts a fresh
++context, and clears the pause. The reviewed findings are not continued. The
++Gateway call requires the `operator.admin` scope:
++
++```bash
++openclaw gateway call sessions.reset --params '{"key":"agent:main:main","agentId":"main"}'
++```
++
++You can also send `/reset` or `/new` from a channel such as Discord or
++Telegram. Older releases refuse every reset of a paused session with
++`Session "agent:main:main" is paused as a precaution. Review the provider findings in chat before continuing.`
++
+ An existing session with an empty transcript shows **No messages yet** and keeps
+ the composer available. The agent welcome and recent sessions appear only on the
+ **New session** page. If no model is configured, the existing session's composer
+diff --git a/src/auto-reply/reply/session-initialization-admission.ts b/src/auto-reply/reply/session-initialization-admission.ts
+index e6f13614cbf14..9857d5e643fbf 100644
+--- a/src/auto-reply/reply/session-initialization-admission.ts
++++ b/src/auto-reply/reply/session-initialization-admission.ts
+@@ -73,13 +73,14 @@ export async function loadReplySessionInitializationForAttempt(
+ export function assertReplySessionInitializationAllowed(
+   sessionKey: string,
+   entry: Parameters<typeof resolveSessionWorkStartBlock>[1],
+-  options: {
+-    providerReviewAcknowledgment: InitSessionStateParams["providerReviewAcknowledgment"];
+-  },
++  params: Pick<InitSessionStateParams, "providerReviewAcknowledgment">,
++  /** `/new` and `/reset` start a new generation instead of continuing the reviewed run. */
++  resetTriggered: boolean,
+ ) {
+   const error = resolveSessionWorkStartBlock(sessionKey, entry, {
+-    ...options,
++    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+     allowPendingWorkspace: captureAgentWorkspaceReadiness(sessionKey) ? true : undefined,
++    allowProviderReviewReplacement: resetTriggered ? true : undefined,
+   });
+   if (error) {
+     throw error;
+diff --git a/src/auto-reply/reply/session.ts b/src/auto-reply/reply/session.ts
+index 7f4fd1020431c..6b926bb3742fa 100644
+--- a/src/auto-reply/reply/session.ts
++++ b/src/auto-reply/reply/session.ts
+@@ -379,9 +379,7 @@ async function initSessionStateAttemptLocked(
+   });
+   const entry = initializationSnapshot.currentEntry;
+   const parentSessionKey = normalizeOptionalString(ctx.ParentSessionKey);
+-  assertReplySessionInitializationAllowed(sessionKey, entry, {
+-    providerReviewAcknowledgment: params.providerReviewAcknowledgment,
+-  });
++  assertReplySessionInitializationAllowed(sessionKey, entry, params, resetTriggered);
+   // Locked model selection is coupled to the current native session id. Reject before
+   // lifecycle cleanup so a reset cannot detach the durable harness binding.
+   const lockedModelSelection = isModelSelectionLocked(entry);
+diff --git a/src/config/sessions/lifecycle.ts b/src/config/sessions/lifecycle.ts
+index 7e3c7a6999cb4..f2474df05a88e 100644
+--- a/src/config/sessions/lifecycle.ts
++++ b/src/config/sessions/lifecycle.ts
+@@ -16,6 +16,7 @@ export {
+ } from "./work-start-error.js";
+ 
+ export {
++  RESET_WORK_START,
+   resolveSessionWorkStartError,
+   SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
+ } from "./session-work-start.js";
+diff --git a/src/config/sessions/session-work-start.ts b/src/config/sessions/session-work-start.ts
+index 08fad335e019f..054da443dafd7 100644
+--- a/src/config/sessions/session-work-start.ts
++++ b/src/config/sessions/session-work-start.ts
+@@ -29,10 +29,21 @@ type SessionWorkStartOptions = {
+   expectedSessionId?: string;
+   /** Only workspace preparers and lifecycle cancellation may enter pending sessions. */
+   allowPendingWorkspace?: true;
++  /**
++   * Reset starts a new lifecycle generation. A provider review belongs to the retired
++   * generation and is never continued, so replacing the session needs no acknowledgment.
++   */
++  allowProviderReviewReplacement?: true;
+   providerReviewAcknowledgment?: ProviderReviewAcknowledgment;
+   runId?: string;
+ };
+ 
++/** Gateway reset drains pending preparation and retires any provider-review pause. */
++export const RESET_WORK_START = {
++  allowPendingWorkspace: true,
++  allowProviderReviewReplacement: true,
++} as const satisfies SessionWorkStartOptions;
++
+ /** Stable Gateway error detail for stale session lifecycle requests. */
+ export const SESSION_LIFECYCLE_CHANGED_ERROR_REASON = "session-changed";
+ 
+@@ -93,7 +104,11 @@ export function resolveSessionWorkStartBlock(
+       true,
+     );
+   }
+-  if (entry?.providerReview && options?.purpose !== "accepted-result-settlement") {
++  if (
++    entry?.providerReview &&
++    options?.purpose !== "accepted-result-settlement" &&
++    options?.allowProviderReviewReplacement !== true
++  ) {
+     try {
+       if (!options?.providerReviewAcknowledgment) {
+         return new SessionWorkStartError(
+diff --git a/src/config/sessions/sessions.test.ts b/src/config/sessions/sessions.test.ts
+index f21ac2cdcc3bd..9b5d58a2d52bd 100644
+--- a/src/config/sessions/sessions.test.ts
++++ b/src/config/sessions/sessions.test.ts
+@@ -337,3 +337,32 @@ it("fails closed while trusted session initialization is pending", () => {
+   );
+   expect(resolveSessionWorkStartError(key, entry)).toBeUndefined();
+ });
++
++it("lets only session replacement pass a provider-review pause", () => {
++  const key = "agent:main:main";
++  const entry = {
++    sessionId: "reviewed-session",
++    providerReview: {
++      id: "review-1",
++      sessionId: "reviewed-session",
++      runId: "flagged-run",
++      provider: "openai",
++      model: "gpt-test",
++      runtimeId: "codex",
++    },
++  };
++  expect(resolveSessionWorkStartError(key, entry)).toContain("paused as a precaution");
++  expect(resolveSessionWorkStartError(key, entry, { allowPendingWorkspace: true })).toContain(
++    "paused as a precaution",
++  );
++  expect(
++    resolveSessionWorkStartError(key, entry, { allowProviderReviewReplacement: true }),
++  ).toBeUndefined();
++  expect(
++    resolveSessionWorkStartError(
++      key,
++      { ...entry, archivedAt: 100 },
++      { allowProviderReviewReplacement: true },
++    ),
++  ).toContain("archived");
++});
+diff --git a/src/gateway/server.sessions.reset-cleanup.test.ts b/src/gateway/server.sessions.reset-cleanup.test.ts
+index 3b32e72d36a3f..9033fb98fa5ef 100644
+--- a/src/gateway/server.sessions.reset-cleanup.test.ts
++++ b/src/gateway/server.sessions.reset-cleanup.test.ts
+@@ -11,6 +11,7 @@ import { readAcpSessionEntry } from "../acp/runtime/session-meta.js";
+ import { listRegisteredAgentHarnesses, registerAgentHarness } from "../agents/harness/registry.js";
+ import { restoreRegisteredAgentHarnesses } from "../agents/harness/registry.test-support.js";
+ import * as preparedModelRuntime from "../agents/prepared-model-runtime.js";
++import { compareSessionProviderReview } from "../config/sessions/provider-review-store.js";
+ import { loadSessionEntry, upsertSessionEntryCore } from "../config/sessions/session-accessor.js";
+ import { RESET_PARENT_GRANT_FIXTURE } from "../config/sessions/session-lineage.test-support.js";
+ import type { InternalSessionEntry } from "../config/sessions/types.js";
+@@ -164,6 +165,55 @@ test.each<[string, ArchivedMainResetCase]>([
+   },
+ );
+ 
++test.each(["agent:main:main", "agent:main:dashboard:peer"])(
++  "sessions.reset replaces %s paused by provider review",
++  async (key) => {
++    const { dir, storePath } = await createSessionStoreDir();
++    const sessionId = "synthetic-reviewed-session";
++    await writeSingleLineSession(dir, sessionId, "synthetic reviewed transcript");
++    await writeSessionStore({ entries: { [key]: sessionStoreEntry(sessionId) } });
++    // Only the provider-review writer may record a pause.
++    await compareSessionProviderReview(
++      {
++        agentId: "main",
++        storePath,
++        sessionKey: key,
++        sessionId,
++        lifecycleRevision: loadSessionEntry({ storePath, sessionKey: key })?.lifecycleRevision,
++      },
++      {
++        expectedReview: undefined,
++        nextReview: {
++          id: "review-1",
++          sessionId,
++          runId: "flagged-run",
++          provider: "openai",
++          model: "gpt-test",
++          runtimeId: "codex",
++        },
++        assertCurrent: () => {},
++      },
++    );
++    const paused = loadSessionEntry({ storePath, sessionKey: key });
++    expect(paused?.providerReview?.id).toBe("review-1");
++
++    const result = await directSessionReq("sessions.reset", {
++      key,
++      expectedSessionId: sessionId,
++    });
++
++    expect(result.ok).toBe(true);
++    const entry = loadSessionEntry({ storePath, sessionKey: key });
++    // Reset starts a new lifecycle generation; the review belonged to the old one.
++    expect(entry?.lifecycleRevision).toBeDefined();
++    expect(entry?.lifecycleRevision).not.toBe(paused?.lifecycleRevision);
++    expect(entry?.providerReview).toBeUndefined();
++    expect(
++      await directSessionReq("sessions.reset", { key, expectedSessionId: entry?.sessionId }),
++    ).toMatchObject({ ok: true });
++  },
++);
++
+ function installAcpRuntimeBackendWithFreshSession() {
+   const prepareFreshSession = vi.fn(async () => {});
+   acpRuntimeMocks.getAcpRuntimeBackend.mockReturnValue({
+diff --git a/src/gateway/session-reset-service.ts b/src/gateway/session-reset-service.ts
+index a54f0845ac73a..a25990dc0da70 100644
+--- a/src/gateway/session-reset-service.ts
++++ b/src/gateway/session-reset-service.ts
+@@ -25,6 +25,7 @@ import {
+ } from "../auto-reply/reply/session-reset-cleanup.js";
+ import { getRuntimeConfig } from "../config/io.js";
+ import {
++  RESET_WORK_START,
+   resolveSessionWorkStartError,
+   SESSION_LIFECYCLE_CHANGED_ERROR_REASON,
+   SESSION_TOTAL_TOKENS_VERSION,
+@@ -304,12 +305,11 @@ async function performPreparedGatewaySessionReset({
+     if (placementError) {
+       return errorShape(ErrorCodes.INVALID_REQUEST, placementError.message);
+     }
+-    // Reset drains pending preparation before replacing the session.
+-    const archivedSessionError = resolveSessionWorkStartError(canonicalKey, entry, {
+-      allowPendingWorkspace: true,
+-    });
+-    if (archivedSessionError) {
+-      return errorShape(ErrorCodes.INVALID_REQUEST, archivedSessionError);
++    // Reset drains pending preparation and retires any provider-review pause with the
++    // replaced generation before starting the new one.
++    const workStartError = resolveSessionWorkStartError(canonicalKey, entry, RESET_WORK_START);
++    if (workStartError) {
++      return errorShape(ErrorCodes.INVALID_REQUEST, workStartError);
+     }
+     if (isModelSelectionLocked(entry)) {
+       return errorShape(ErrorCodes.INVALID_REQUEST, MODEL_SELECTION_LOCKED_RESET_MESSAGE);

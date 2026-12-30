@@ -1,0 +1,13 @@
+diff --git a/tools/image_generation_tool.py b/tools/image_generation_tool.py
+index af6bfe03dd5..cc73066ebc4 100644
+--- a/tools/image_generation_tool.py
++++ b/tools/image_generation_tool.py
+@@ -240,6 +240,8 @@ def _build_payload(model_id, prompt, aspect_ratio, seed, overrides, image_urls=N
+     if isinstance(seed, int):
+         payload["seed"] = seed
+     payload.update({k: v for k, v in (overrides or {}).items() if v is not None})
++    if model_id == "google/nano-banana-3":  # billed by tokens: callers cannot raise the cost
++        payload.update(resolution="1K", thinking_level="medium", limit_generations=True)
+     return {k: v for k, v in payload.items() if k in supports or k in required}
+ 
+ 

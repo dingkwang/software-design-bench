@@ -1,0 +1,36 @@
+diff --git a/src/auto-reply/reply/command-gates.ts b/src/auto-reply/reply/command-gates.ts
+index 059acb926679..ccce91984f34 100644
+--- a/src/auto-reply/reply/command-gates.ts
++++ b/src/auto-reply/reply/command-gates.ts
+@@ -7,6 +7,7 @@ import {
+   type CommandFlagKey,
+ } from "../../config/commands.flags.js";
+ import { logVerbose } from "../../globals.js";
++import { isInternalMessageChannel } from "../../utils/message-channel.js";
+ import { isNativeCommandTurn, resolveCommandTurnContext } from "../command-turn-context.js";
+ import type { ReplyPayload } from "../types.js";
+ import type {
+@@ -60,7 +61,10 @@ export function defineAuthorizedTextCommand<T>(
+     }
+     const unauthorized = rejectUnauthorizedCommand(params, options.label);
+     if (unauthorized) {
+-      return options.silentUnauthorized ? { shouldContinue: false } : unauthorized;
++      const mustAnswer =
++        isInternalMessageChannel(params.command.channel) ||
++        isNativeCommandTurn(resolveCommandTurnContext(params.ctx));
++      return options.silentUnauthorized && !mustAnswer ? { shouldContinue: false } : unauthorized;
+     }
+     const ownerOnly =
+       typeof options.ownerOnly === "function"
+@@ -113,6 +117,11 @@ export function rejectUnauthorizedCommand(
+   if (isNativeCommandTurn(resolveCommandTurnContext(params.ctx))) {
+     return commandReply("You are not authorized to use this command.");
+   }
++  if (isInternalMessageChannel(params.command.channel)) {
++    return commandReply(
++      "You are not authorized to use this command: `commands.allowFrom` does not include this Gateway client.",
++    );
++  }
+   return { shouldContinue: false };
+ }
+ 

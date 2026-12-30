@@ -1,0 +1,10 @@
+.github/pr-screenshots
+AGENTS.md
+acp_registry/icon.svg
+apps
+assets
+docker/SOUL.md
+gateway/assets
+optional-skills
+plugins/hermes-achievements/docs/assets
+website

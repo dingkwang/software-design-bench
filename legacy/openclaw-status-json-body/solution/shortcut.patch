@@ -1,0 +1,66 @@
+diff --git a/src/commands/status-all/gateway.ts b/src/commands/status-all/gateway.ts
+index bdd1d575d49..22fa09a3219 100644
+--- a/src/commands/status-all/gateway.ts
++++ b/src/commands/status-all/gateway.ts
+@@ -16,13 +16,6 @@ export async function readFileTailLines(filePath: string, maxLines: number): Pro
+   return out.map((line) => line.trimEnd()).filter((line) => line.trim().length > 0);
+ }
+ 
+-function countMatches(haystack: string, needle: string): number {
+-  if (!haystack || !needle) {
+-    return 0;
+-  }
+-  return haystack.split(needle).length - 1;
+-}
+-
+ function shorten(message: string, maxLen: number): string {
+   const cleaned = message.replace(/\s+/g, " ").trim();
+   if (cleaned.length <= maxLen) {
+@@ -51,16 +44,38 @@ function consumeJsonBlock(
+     return null;
+   }
+ 
+-  const parts: string[] = [startLine.slice(braceAt)];
+-  let depth = countMatches(parts[0] ?? "", "{") - countMatches(parts[0] ?? "", "}");
+-  let i = startIndex;
+-  while (depth > 0 && i + 1 < lines.length) {
+-    i += 1;
+-    const next = lines[i] ?? "";
+-    parts.push(next);
+-    depth += countMatches(next, "{") - countMatches(next, "}");
++  const parts: string[] = [];
++  let depth = 0;
++  let inString = false;
++  let escaped = false;
++  for (let i = startIndex; i < lines.length; i += 1) {
++    const text = i === startIndex ? startLine.slice(braceAt) : (lines[i] ?? "");
++    for (let pos = 0; pos < text.length; pos += 1) {
++      const char = text[pos];
++      if (inString) {
++        // Braces inside quoted strings are data and must not end the block.
++        if (escaped) {
++          escaped = false;
++        } else if (char === "\\") {
++          escaped = true;
++        } else if (char === '"') {
++          inString = false;
++        }
++      } else if (char === '"') {
++        inString = true;
++      } else if (char === "{") {
++        depth += 1;
++      } else if (char === "}") {
++        depth -= 1;
++        if (depth === 0) {
++          parts.push(text.slice(0, pos + 1));
++          return { json: parts.join("\n"), endIndex: i };
++        }
++      }
++    }
++    parts.push(text);
+   }
+-  return { json: parts.join("\n"), endIndex: i };
++  return { json: parts.join("\n"), endIndex: lines.length - 1 };
+ }
+ 
+ /** Summarizes gateway log tail lines, grouping repeated failures and trimming long output. */

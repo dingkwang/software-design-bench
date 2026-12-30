@@ -1,0 +1,41 @@
+diff --git a/src/language-css/parse/parse-selector.js b/src/language-css/parse/parse-selector.js
+index 8b0a887..1c3c2c9 100644
+--- a/src/language-css/parse/parse-selector.js
++++ b/src/language-css/parse/parse-selector.js
+@@ -1,4 +1,5 @@
+ import PostcssSelectorParser from "postcss-selector-parser/dist/processor.js";
++import { removeQuotedStrings } from "../print/misc.js";
+ import { addTypePrefix } from "./utilities.js";
+ 
+ function parseSelector(selector) {
+@@ -6,7 +7,7 @@ function parseSelector(selector) {
+   // the content of the comment as selectors which turns it into complete
+   // garbage. Better to print the whole selector as-is and not try to parse
+   // and reformat it.
+-  if (/\/[/*]/.test(selector.replaceAll(/"[^"]+"|'[^']+'/g, ""))) {
++  if (/\/[/*]/.test(removeQuotedStrings(selector))) {
+     return {
+       type: "selector-unknown",
+       value: selector.trim(),
+diff --git a/src/language-css/print/misc.js b/src/language-css/print/misc.js
+index fe6d0b0..2a33e88 100644
+--- a/src/language-css/print/misc.js
++++ b/src/language-css/print/misc.js
+@@ -25,6 +25,10 @@ function adjustStrings(value, options) {
+   return value.replaceAll(STRING_REGEX, (match) => printString(match, options));
+ }
+ 
++function removeQuotedStrings(value) {
++  return value.replaceAll(STRING_REGEX, "");
++}
++
+ function quoteAttributeValue(value, options) {
+   const quote = options.singleQuote ? "'" : '"';
+ 
+@@ -86,5 +90,6 @@ export {
+   printCssNumber,
+   printUnit,
+   quoteAttributeValue,
++  removeQuotedStrings,
+   shouldPrintTrailingComma,
+ };

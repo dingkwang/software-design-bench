@@ -1,0 +1,66 @@
+diff --git a/internal/checker/pseudotypenodebuilder.go b/internal/checker/pseudotypenodebuilder.go
+index 6f9ca0ebb..7c8f469f7 100644
+--- a/internal/checker/pseudotypenodebuilder.go
++++ b/internal/checker/pseudotypenodebuilder.go
+@@ -450,13 +450,28 @@ func (b *NodeBuilderImpl) pseudoTypeEquivalentToType(t *pseudochecker.PseudoType
+ 					// Target property type doesn't have a single call signature; can't validate
+ 					continue
+ 				}
+-				if len(targetSig.parameters) != len(d.Parameters) {
++				parameters := d.Parameters
++				if len(parameters) > 0 && ast.IsThisParameter(parameters[0].Name.Parent) {
++					if targetSig.thisParameter == nil || !b.pseudoTypeEquivalentToType(parameters[0].Type, b.ch.getTypeOfParameter(targetSig.thisParameter), false, false) {
++						if reportErrors {
++							b.ctx.tracker.ReportInferenceFallback(e.Name.Parent)
++						}
++						return false
++					}
++					parameters = parameters[1:]
++				} else if targetSig.thisParameter != nil {
++					if reportErrors {
++						b.ctx.tracker.ReportInferenceFallback(e.Name.Parent)
++					}
++					return false
++				}
++				if len(targetSig.parameters) != len(parameters) {
+ 					if reportErrors {
+ 						b.ctx.tracker.ReportInferenceFallback(e.Name.Parent)
+ 					}
+ 					return false
+ 				}
+-				for i, p := range d.Parameters {
++				for i, p := range parameters {
+ 					targetParam := targetSig.parameters[i]
+ 					paramType := b.ch.getTypeOfParameter(targetParam)
+ 					if !b.pseudoTypeEquivalentToType(p.Type, paramType, p.Optional, false) {
+@@ -533,13 +548,28 @@ func (b *NodeBuilderImpl) pseudoTypeEquivalentToType(t *pseudochecker.PseudoType
+ 			}
+ 			return false
+ 		}
+-		if len(targetSig.parameters) != len(pt.Parameters) {
++		parameters := pt.Parameters
++		if len(parameters) > 0 && ast.IsThisParameter(parameters[0].Name.Parent) {
++			if targetSig.thisParameter == nil || !b.pseudoTypeEquivalentToType(parameters[0].Type, b.ch.getTypeOfParameter(targetSig.thisParameter), false, false) {
++				if reportErrors {
++					b.ctx.tracker.ReportInferenceFallback(pt.Signature)
++				}
++				return false
++			}
++			parameters = parameters[1:]
++		} else if targetSig.thisParameter != nil {
++			if reportErrors {
++				b.ctx.tracker.ReportInferenceFallback(pt.Signature)
++			}
++			return false
++		}
++		if len(targetSig.parameters) != len(parameters) {
+ 			if reportErrors {
+ 				b.ctx.tracker.ReportInferenceFallback(pt.Signature)
+ 			}
+ 			return false // TODO: spread tuple params may mess with this check
+ 		}
+-		for i, p := range pt.Parameters {
++		for i, p := range parameters {
+ 			targetParam := targetSig.parameters[i]
+ 			if p.Optional != b.ch.isOptionalParameter(targetParam.ValueDeclaration) {
+ 				if reportErrors {

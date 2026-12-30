@@ -1,0 +1,181 @@
+diff --git a/pkg/pool/pool.go b/pkg/pool/pool.go
+index f3481257f2e..1f87745056e 100644
+--- a/pkg/pool/pool.go
++++ b/pkg/pool/pool.go
+@@ -145,3 +145,8 @@ func (p *BucketedPool[T]) UsedBytes() uint64 {
+ 
+ 	return p.usedTotal
+ }
++
++// MaxBytes returns the maximum number of bytes that can be in use at once, 0 means unlimited.
++func (p *BucketedPool[T]) MaxBytes() uint64 {
++	return p.maxTotal
++}
+diff --git a/pkg/store/bucket.go b/pkg/store/bucket.go
+index cbc172f7801..0b5ebca1aca 100644
+--- a/pkg/store/bucket.go
++++ b/pkg/store/bucket.go
+@@ -176,9 +176,20 @@ type bucketStoreMetrics struct {
+ 	chunkFetchDurationSum *prometheus.HistogramVec
+ }
+ 
+-func newBucketStoreMetrics(reg prometheus.Registerer) *bucketStoreMetrics {
++func newBucketStoreMetrics(reg prometheus.Registerer, chunkPool pool.Pool[byte]) *bucketStoreMetrics {
+ 	var m bucketStoreMetrics
+ 
++	if bp, ok := chunkPool.(*pool.BucketedPool[byte]); ok {
++		promauto.With(reg).NewGaugeFunc(prometheus.GaugeOpts{
++			Name: "thanos_bucket_store_chunk_pool_used_bytes",
++			Help: "Number of bytes currently in use from the chunk pool.",
++		}, func() float64 { return float64(bp.UsedBytes()) })
++		promauto.With(reg).NewGaugeFunc(prometheus.GaugeOpts{
++			Name: "thanos_bucket_store_chunk_pool_max_bytes",
++			Help: "Maximum number of bytes the chunk pool allows to be in use, as set by --chunk-pool-size.",
++		}, func() float64 { return float64(bp.MaxBytes()) })
++	}
++
+ 	m.blockLoads = promauto.With(reg).NewCounter(prometheus.CounterOpts{
+ 		Name: "thanos_bucket_store_block_loads_total",
+ 		Help: "Total number of remote block loading attempts.",
+@@ -686,7 +697,7 @@ func NewBucketStore(
+ 	// Depend on the options
+ 	indexReaderPoolMetrics := indexheader.NewReaderPoolMetrics(extprom.WrapRegistererWithPrefix("thanos_bucket_store_", s.reg))
+ 	s.indexReaderPool = indexheader.NewReaderPool(s.logger, lazyIndexReaderEnabled, lazyIndexReaderIdleTimeout, indexReaderPoolMetrics, s.indexHeaderLazyDownloadStrategy)
+-	s.metrics = newBucketStoreMetrics(s.reg) // TODO(metalmatze): Might be possible via Option too
++	s.metrics = newBucketStoreMetrics(s.reg, s.chunkPool) // TODO(metalmatze): Might be possible via Option too
+ 
+ 	if err := s.validate(); err != nil {
+ 		return nil, errors.Wrap(err, "validate config")
+@@ -4033,6 +4044,6 @@ func (s *queryStats) toHints() *hintspb.QueryStats {
+ }
+ 
+ // NewDefaultChunkBytesPool returns a chunk bytes pool with default settings.
+-func NewDefaultChunkBytesPool(maxChunkPoolBytes uint64) (pool.Pool[byte], error) {
++func NewDefaultChunkBytesPool(maxChunkPoolBytes uint64) (*pool.BucketedPool[byte], error) {
+ 	return pool.NewBucketedPool[byte](chunkBytesPoolMinSize, chunkBytesPoolMaxSize, 2, maxChunkPoolBytes)
+ }
+diff --git a/pkg/store/bucket_test.go b/pkg/store/bucket_test.go
+index 6e55c9f8906..cec2f9f5113 100644
+--- a/pkg/store/bucket_test.go
++++ b/pkg/store/bucket_test.go
+@@ -227,7 +227,7 @@ func TestBucketFilterExtLabelsMatchers(t *testing.T) {
+ 			},
+ 		},
+ 	}
+-	b, _ := newBucketBlock(context.Background(), newBucketStoreMetrics(nil), meta, bkt, path.Join(dir, blockID.String()), nil, nil, nil, nil, nil, nil)
++	b, _ := newBucketBlock(context.Background(), newBucketStoreMetrics(nil, nil), meta, bkt, path.Join(dir, blockID.String()), nil, nil, nil, nil, nil, nil)
+ 	ms := []*labels.Matcher{
+ 		{Type: labels.MatchNotEqual, Name: "a", Value: "b"},
+ 	}
+@@ -287,7 +287,7 @@ func TestBucketBlock_matchLabels(t *testing.T) {
+ 		},
+ 	}
+ 
+-	b, err := newBucketBlock(context.Background(), newBucketStoreMetrics(nil), meta, bkt, path.Join(dir, blockID.String()), nil, nil, nil, nil, nil, nil)
++	b, err := newBucketBlock(context.Background(), newBucketStoreMetrics(nil, nil), meta, bkt, path.Join(dir, blockID.String()), nil, nil, nil, nil, nil, nil)
+ 	testutil.Ok(t, err)
+ 
+ 	cases := []struct {
+@@ -1046,7 +1046,7 @@ func TestReadIndexCache_LoadSeries(t *testing.T) {
+ 	bkt := objstore.NewInMemBucket()
+ 	ctx := context.Background()
+ 
+-	s := newBucketStoreMetrics(nil)
++	s := newBucketStoreMetrics(nil, nil)
+ 	b := &bucketBlock{
+ 		meta: &metadata.Meta{
+ 			BlockMeta: tsdb.BlockMeta{
+@@ -1274,7 +1274,7 @@ func benchmarkExpandedPostings(
+ 	for _, c := range cases {
+ 		t.Run(c.name, func(t testutil.TB) {
+ 			b := &bucketBlock{
+-				metrics:           newBucketStoreMetrics(nil),
++				metrics:           newBucketStoreMetrics(nil, nil),
+ 				indexHeaderReader: r,
+ 				indexCache:        noopCache{},
+ 				bkt:               bkt,
+@@ -1308,7 +1308,7 @@ func TestExpandedPostingsEmptyPostings(t *testing.T) {
+ 	r, err := indexheader.NewBinaryReader(context.Background(), log.NewNopLogger(), bkt, tmpDir, id, DefaultPostingOffsetInMemorySampling, indexheader.NewBinaryReaderMetrics(nil))
+ 	testutil.Ok(t, err)
+ 	b := &bucketBlock{
+-		metrics:           newBucketStoreMetrics(nil),
++		metrics:           newBucketStoreMetrics(nil, nil),
+ 		indexHeaderReader: r,
+ 		indexCache:        noopCache{},
+ 		bkt:               bkt,
+@@ -1346,7 +1346,7 @@ func TestLazyExpandedPostingsEmptyPostings(t *testing.T) {
+ 	r, err := indexheader.NewBinaryReader(context.Background(), log.NewNopLogger(), bkt, tmpDir, id, DefaultPostingOffsetInMemorySampling, indexheader.NewBinaryReaderMetrics(nil))
+ 	testutil.Ok(t, err)
+ 	b := &bucketBlock{
+-		metrics:                newBucketStoreMetrics(nil),
++		metrics:                newBucketStoreMetrics(nil, nil),
+ 		indexHeaderReader:      r,
+ 		indexCache:             noopCache{},
+ 		bkt:                    bkt,
+@@ -1727,7 +1727,7 @@ func TestBucketSeries_OneBlock_InMemIndexCacheSegfault(t *testing.T) {
+ 
+ 		b1 = &bucketBlock{
+ 			indexCache:             indexCache,
+-			metrics:                newBucketStoreMetrics(nil),
++			metrics:                newBucketStoreMetrics(nil, nil),
+ 			bkt:                    bkt,
+ 			meta:                   meta,
+ 			partitioner:            NewGapBasedPartitioner(PartitionerMaxGapSize),
+@@ -1767,7 +1767,7 @@ func TestBucketSeries_OneBlock_InMemIndexCacheSegfault(t *testing.T) {
+ 
+ 		b2 = &bucketBlock{
+ 			indexCache:             indexCache,
+-			metrics:                newBucketStoreMetrics(nil),
++			metrics:                newBucketStoreMetrics(nil, nil),
+ 			bkt:                    bkt,
+ 			meta:                   meta,
+ 			partitioner:            NewGapBasedPartitioner(PartitionerMaxGapSize),
+@@ -1786,7 +1786,7 @@ func TestBucketSeries_OneBlock_InMemIndexCacheSegfault(t *testing.T) {
+ 		matcherCache:    matcherCache,
+ 		indexCache:      indexCache,
+ 		indexReaderPool: indexheader.NewReaderPool(log.NewNopLogger(), false, 0, indexheader.NewReaderPoolMetrics(nil), indexheader.AlwaysEagerDownloadIndexHeader),
+-		metrics:         newBucketStoreMetrics(nil),
++		metrics:         newBucketStoreMetrics(nil, nil),
+ 		blockSets: map[uint64]*bucketBlockSet{
+ 			labels.FromStrings("ext1", "1").Hash(): {blocks: [][]*bucketBlock{{b1, b2}}},
+ 		},
+@@ -2779,7 +2779,7 @@ func BenchmarkBucketBlock_readChunkRange(b *testing.B) {
+ 	testutil.Ok(b, err)
+ 
+ 	// Create a bucket block with only the dependencies we need for the benchmark.
+-	blk, err := newBucketBlock(context.Background(), newBucketStoreMetrics(nil), blockMeta, bkt, tmpDir, nil, chunkPool, nil, nil, nil, nil)
++	blk, err := newBucketBlock(context.Background(), newBucketStoreMetrics(nil, nil), blockMeta, bkt, tmpDir, nil, chunkPool, nil, nil, nil, nil)
+ 	testutil.Ok(b, err)
+ 
+ 	for n := 0; b.Loop(); n++ {
+@@ -2866,7 +2866,7 @@ func prepareBucket(b *testing.B, resolutionLevel compact.ResolutionLevel) (*buck
+ 	testutil.Ok(b, err)
+ 
+ 	// Create a bucket block with only the dependencies we need for the benchmark.
+-	blk, err := newBucketBlock(context.Background(), newBucketStoreMetrics(nil), blockMeta, bkt, tmpDir, indexCache, chunkPool, indexHeaderReader, partitioner, nil, nil)
++	blk, err := newBucketBlock(context.Background(), newBucketStoreMetrics(nil, nil), blockMeta, bkt, tmpDir, indexCache, chunkPool, indexHeaderReader, partitioner, nil, nil)
+ 	testutil.Ok(b, err)
+ 	return blk, blockMeta
+ }
+@@ -3608,7 +3608,7 @@ func TestExpandedPostingsRace(t *testing.T) {
+ 
+ 		blk, err := newBucketBlock(
+ 			context.Background(),
+-			newBucketStoreMetrics(nil),
++			newBucketStoreMetrics(nil, nil),
+ 			m,
+ 			bkt,
+ 			filepath.Join(tmpDir, ul.String()),
+diff --git a/pkg/store/lazy_postings_test.go b/pkg/store/lazy_postings_test.go
+index 95edf2b292e..ff903fd79b7 100644
+--- a/pkg/store/lazy_postings_test.go
++++ b/pkg/store/lazy_postings_test.go
+@@ -764,7 +764,7 @@ func TestOptimizePostingsFetchByDownloadedBytes(t *testing.T) {
+ 		t.Run(tc.name, func(t *testing.T) {
+ 			headerReader := &mockIndexHeaderReader{postings: tc.inputPostings, err: tc.inputError}
+ 			registry := prometheus.NewRegistry()
+-			block, err := newBucketBlock(ctx, newBucketStoreMetrics(registry), meta, bkt, path.Join(dir, blockID.String()), nil, nil, headerReader, nil, nil, nil)
++			block, err := newBucketBlock(ctx, newBucketStoreMetrics(registry, nil), meta, bkt, path.Join(dir, blockID.String()), nil, nil, headerReader, nil, nil, nil)
+ 			testutil.Ok(t, err)
+ 			ir := newBucketIndexReader(block, logger)
+ 			dummyCounter := promauto.With(registry).NewCounter(prometheus.CounterOpts{Name: "test"})

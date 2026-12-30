@@ -1,0 +1,3 @@
+.claude
+CLAUDE.md
+xarray/tests/CLAUDE.md
